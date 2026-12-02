@@ -1,0 +1,9 @@
+{
+  "command": "C:\\Program Files\\nodejs\\node.exe",
+  "args": [
+    "relay.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Muse Desktop Relay",
+  "description": "Connects Antigravity Desktop ConversationService to the local Muse Bridge Daemon so remote Muse tasks create visible conversations in Antigravity Desktop."
+}

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity ↔ Muse Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="AGY-Muse" class="logo" />
+        <div>
+          <h1>Antigravity ↔ Muse</h1>
+          <div class="subtitle">零凭证本地浏览器桥接</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <button id="btn-support-author" class="btn-support-pill" type="button" title="开源免费 · 欢迎请作者喝瓶快乐水">
+          <span class="support-heart">♥</span>
+          <span>支持作者</span>
+        </button>
+        <span id="badge-ws" class="badge badge-off">未连接</span>
+      </div>
+    </header>
+
+    <section class="card status-grid">
+      <div class="status-item">
+        <span class="label">本地 Daemon</span>
+        <span id="val-ws" class="value">未连接</span>
+      </div>
+      <div class="status-item">
+        <span class="label">Muse 标签页</span>
+        <span id="val-tab" class="value">未检测到</span>
+      </div>
+      <div class="status-item">
+        <span class="label">当前会话 / 旁聊</span>
+        <span id="val-sidechat" class="value">—</span>
+      </div>
+      <div class="status-item">
+        <span class="label">DOM 校准状态</span>
+        <span id="val-calibrated" class="value">自动启发式</span>
+      </div>
+    </section>
+
+    <section class="kill-section">
+      <button id="btn-kill-switch" class="btn btn-danger btn-kill">
+        🛑 紧急停止 (Kill Switch)
+      </button>
+    </section>
+
+    <section class="actions-grid">
+      <button id="btn-picker" class="btn btn-primary">🎯 开始点选 DOM 校准</button>
+      <button id="btn-inspect" class="btn btn-secondary">🩺 运行 DOM 体检</button>
+      <button id="btn-dashboard" class="btn btn-secondary">📊 打开控制台 Dashboard</button>
+      <button id="btn-focus-muse" class="btn btn-secondary">💬 定位 Muse 标签页</button>
+    </section>
+
+    <section class="card config-card">
+      <div class="section-title">本地服务连接配置</div>
+      <label class="field">
+        <span>Daemon 地址 (仅限 127.0.0.1)</span>
+        <input id="input-daemon-url" type="text" placeholder="http://127.0.0.1:18790" />
+      </label>
+      <label class="field">
+        <span>本地 Bearer Token</span>
+        <div class="token-row">
+          <input id="input-token" type="password" placeholder="从控制台或 doctor.ps1 复制 Token" />
+          <button id="btn-toggle-token" class="btn-icon" type="button" title="显示/隐藏 Token">👁</button>
+        </div>
+      </label>
+      <label class="field">
+        <span>绑定旁聊名称 (防误触主聊天)</span>
+        <input id="input-sidechat" type="text" placeholder="AGY-Bridge" />
+      </label>
+      <label class="checkbox-row">
+        <input id="chk-strict-sidechat" type="checkbox" checked />
+        <span>严格模式：仅在绑定旁聊中收发指令</span>
+      </label>
+      <div class="config-buttons">
+        <button id="btn-save" class="btn btn-primary">保存并连接</button>
+        <button id="btn-test" class="btn btn-secondary">测试连接</button>
+        <button id="btn-bootstrap" class="btn btn-ghost" title="尝试从本地服务读取 Token">自动获取</button>
+      </div>
+    </section>
+
+    <section id="output-box" class="output-box hidden"></section>
+
+    <footer class="footer">
+      <span>仅限 muse.ai 与 127.0.0.1 · 绝不读取密码或 Cookie</span>
+    </footer>
+  </div>
+
+  <!-- 支持作者 · 请喝瓶快乐水（深色毛玻璃 + 像素萌宠乐园） -->
+  <div id="support-overlay" class="support-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="support-title">
+    <div class="support-card">
+      <div class="support-glow support-glow-pink"></div>
+      <div class="support-glow support-glow-blue"></div>
+
+      <div class="support-header">
+        <div class="support-header-left">
+          <span class="support-icon-badge" aria-hidden="true">
+            <span class="support-pulse-heart">♥</span>
+          </span>
+          <span id="support-title" class="support-title">支持作者</span>
+          <span class="support-sub-pill">请喝瓶快乐水</span>
+        </div>
+        <button id="btn-support-close" class="support-close-btn" type="button" title="关闭 (ESC)" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="support-copy-card">
+        <div class="support-copy-title">✨ 把键盘敲冒烟的小作者上线啦！</div>
+        <p class="support-copy-body">
+          Antigravity ↔ Muse Bridge 永久免费、零广告、零云端中转，全链路本机直连开源~ 如果它刚好帮你把手机端希尔薇和桌面反重力顺畅连起来了，欢迎扫码请作者喝瓶冰可乐呀！完全随心意，点点下面的小萌宠也能收获双倍快乐 ♥
+        </p>
+      </div>
+
+      <div class="treat-grid" role="radiogroup" aria-label="投喂心情标签">
+        <button class="treat-pill active" type="button" data-quote="冰阔落加冰！今天又是元气满满的一天~">🥤 快乐水 ¥3</button>
+        <button class="treat-pill" type="button" data-quote="哇！多肉葡萄七分糖，写代码飞快~">🧋 奶茶续命 ¥8</button>
+        <button class="treat-pill" type="button" data-quote="豪华大鸡腿！桌面小宠直接原地起飞~">🍗 加个鸡腿 ¥18</button>
+      </div>
+
+      <div class="qr-frame">
+        <div class="qr-white-box">
+          <img src="icons/support-wechat-qr.png" alt="微信打赏二维码" class="qr-img" />
+        </div>
+        <div class="qr-caption">
+          <span class="wechat-dot" aria-hidden="true">✓</span>
+          <span>微信扫一扫 · 多少都是爱 ♥</span>
+        </div>
+      </div>
+
+      <div class="support-actions">
+        <button id="btn-support-poke" class="support-btn-primary" type="button">
+          ♥ <span id="support-poke-text">已请喝水 / 戳戳小宠物</span>
+        </button>
+        <button id="btn-support-back" class="support-btn-ghost" type="button">先逛逛面板</button>
+      </div>
+
+      <div class="pet-hint">点一点下面的小家伙，它们会蹦起来给你比心哦~</div>
+
+      <div class="pet-stage-wrap">
+        <div id="pet-bubble" class="pet-bubble" aria-live="polite"></div>
+        <canvas id="pet-canvas" class="pet-canvas" width="356" height="118"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <script src="pixel-pets.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

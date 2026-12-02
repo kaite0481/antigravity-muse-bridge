@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "muse-bridge": {
+      "command": "node",
+      "args": [
+        "<PROJECT_ROOT>\\mcp\\mcp-stdio.mjs"
+      ],
+      "env": {
+        "MUSE_BRIDGE_URL": "http://127.0.0.1:18790"
+      }
+    }
+  }
+}

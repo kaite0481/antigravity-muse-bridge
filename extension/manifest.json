@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Antigravity ↔ Muse Bridge",
+  "short_name": "AGY-Muse",
+  "version": "1.0.0",
+  "description": "Zero-credential local bridge connecting Antigravity with your already-logged-in Muse (muse.ai) Edge session.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "alarms",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://muse.ai/*",
+    "http://127.0.0.1:18790/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://muse.ai/*"
+      ],
+      "js": [
+        "protocol-parser.js",
+        "dom-engine.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Antigravity ↔ Muse Bridge",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -1,0 +1,23 @@
+# Dependencies (not committed to Git source repo; installed via npm.cmd install)
+node_modules/
+ui/node_modules/
+
+# Local runtime state, secrets, tokens, and logs (NEVER commit)
+.antigravity-muse-bridge/
+*.log
+*.pid
+token
+.env
+.env.*
+
+# Build / release outputs
+release-artifacts/
+dist-release/
+*.zip
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -1,0 +1,806 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+const EXT_DIR = path.join(ROOT, 'extension');
+
+function loadExtensionModules() {
+  const root = {};
+  const protocolCode = fs.readFileSync(path.join(EXT_DIR, 'protocol-parser.js'), 'utf8');
+  const domCode = fs.readFileSync(path.join(EXT_DIR, 'dom-engine.js'), 'utf8');
+
+  // Execute classic MV3 scripts in the same realm with an isolated root object
+  new Function('globalThis', 'window', protocolCode)(root, root);
+  new Function('globalThis', 'window', domCode)(root, root);
+
+  return {
+    P: root.MuseBridgeProtocol,
+    D: root.MuseBridgeDom
+  };
+}
+
+// Lightweight mock DOM node builder for testing dom-engine.js in Node
+function makeEl(tag, opts = {}, children = []) {
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    className: opts.className || '',
+    attributes: { ...(opts.attrs || {}) },
+    hidden: Boolean(opts.hidden),
+    childNodes: [],
+    children: [],
+    parentElement: null,
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+    },
+    matches(sel) {
+      if (sel.startsWith('.')) return this.className.split(/\s+/).includes(sel.slice(1));
+      if (sel.startsWith('[') && sel.endsWith(']')) {
+        const inner = sel.slice(1, -1);
+        const [k, rawV] = inner.split('=');
+        const val = this.getAttribute(k.trim());
+        if (rawV === undefined) return val !== null;
+        return val === rawV.trim().replace(/^["']|["']$/g, '');
+      }
+      return this.tagName.toLowerCase() === sel.toLowerCase();
+    },
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    },
+    querySelectorAll(sel) {
+      const selectors = sel.split(',').map((s) => s.trim()).filter(Boolean);
+      const out = [];
+      const visit = (node) => {
+        for (const child of node.childNodes) {
+          if (child.nodeType === 1) {
+            if (selectors.some((s) => child.matches(s))) out.push(child);
+            visit(child);
+          }
+        }
+      };
+      visit(this);
+      return out;
+    },
+    getBoundingClientRect() {
+      return opts.rect || { left: 200, top: 100, width: 420, height: 60, right: 620, bottom: 160 };
+    },
+    get textContent() {
+      return this.childNodes.map((c) => c.textContent || '').join('');
+    }
+  };
+
+  for (const child of children) {
+    if (typeof child === 'string') {
+      el.childNodes.push({ nodeType: 3, textContent: child });
+    } else if (child) {
+      child.parentElement = el;
+      el.childNodes.push(child);
+      if (child.nodeType === 1) el.children.push(child);
+    }
+  }
+  return el;
+}
+
+const { P, D } = loadExtensionModules();
+
+test('manifest.json validity, least-privilege permissions, icons, and #14 focus-independence', () => {
+  const manifestPath = path.join(EXT_DIR, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual(manifest.host_permissions, [
+    'https://muse.ai/*',
+    'http://127.0.0.1:18790/*'
+  ]);
+  assert.ok(!manifest.permissions.includes('cookies'), 'Must never request cookies permission');
+  assert.ok(!manifest.permissions.includes('webRequest'), 'Must never request webRequest permission');
+  assert.ok(manifest.permissions.includes('storage'));
+  assert.ok(manifest.permissions.includes('tabs'));
+  assert.ok(manifest.permissions.includes('alarms'));
+
+  // Verify all referenced JS files and PNG icons exist
+  const filesToCheck = [
+    manifest.background.service_worker,
+    ...manifest.content_scripts[0].js,
+    manifest.action.default_popup,
+    'popup.css',
+    'popup.js',
+    ...Object.values(manifest.icons)
+  ];
+  for (const rel of filesToCheck) {
+    const abs = path.join(EXT_DIR, rel);
+    assert.ok(fs.existsSync(abs), `Missing extension file: ${rel}`);
+  }
+
+  // Verify PNG magic bytes on icons
+  const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const iconRel of Object.values(manifest.icons)) {
+    const buf = fs.readFileSync(path.join(EXT_DIR, iconRel));
+    assert.ok(buf.subarray(0, 8).equals(pngSig), `${iconRel} must be a valid PNG`);
+  }
+
+  // #14 static guardrail: content.js must NEVER gate reverse triggers on document.hasFocus()
+  const contentSrc = fs.readFileSync(path.join(EXT_DIR, 'content.js'), 'utf8');
+  const contentNoComments = contentSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  assert.ok(!contentNoComments.includes('hasFocus'), 'content.js must never gate reverse triggers on document.hasFocus()');
+});
+
+test('pure JS sha256Hex matches Node crypto SHA-256 across ASCII, CJK, emoji, multiline', () => {
+  const samples = [
+    '',
+    'hello world',
+    '[AGY-TASK #1 R1/5] 请帮我重构 my-app v4.3 🚀\n```ts\nconst x = 1;\n```',
+    '希尔薇 旁聊 AGY-Bridge — 测试中文 UTF-8 哈希一致性！'
+  ];
+  for (const s of samples) {
+    const expected = crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+    assert.equal(P.sha256Hex(s), expected);
+  }
+});
+
+test('Markdown + fenced code-block extraction & Muse quick-reply button stripping', () => {
+  const bubble = makeEl('div', { className: 'assistant-bubble' }, [
+    makeEl('p', {}, ['这是重构后的 ', makeEl('code', {}, ['auth.ts']), ' 实现：']),
+    makeEl('pre', {}, [
+      makeEl('button', {}, ['复制']),
+      makeEl('code', { className: 'language-ts' }, ['export function ok(v: number) {\n  return v > 0;\n}'])
+    ]),
+    makeEl('p', {}, ['需要我继续检查测试吗？']),
+    makeEl('div', { className: 'quick-reply-list' }, [
+      makeEl('button', {}, ['做完了']),
+      makeEl('button', {}, ['还没做，帮我捋一遍步骤']),
+      makeEl('button', {}, ['客户那边有变'])
+    ])
+  ]);
+
+  const { markdown, quickReplies } = D.extractElementMarkdown(bubble);
+  assert.ok(markdown.includes('`auth.ts`'));
+  assert.ok(markdown.includes('```ts\nexport function ok(v: number) {\n  return v > 0;\n}\n```'));
+  assert.ok(markdown.includes('需要我继续检查测试吗？'));
+  // Quick-reply buttons must be stripped from main body and exposed cleanly in quickReplies[]
+  assert.ok(!markdown.includes('还没做，帮我捋一遍步骤'));
+  assert.deepEqual(quickReplies, ['做完了', '还没做，帮我捋一遍步骤', '客户那边有变']);
+
+  const blocks = P.extractCodeBlocks(markdown);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].lang, 'ts');
+  assert.equal(blocks[0].code, 'export function ok(v: number) {\n  return v > 0;\n}');
+});
+
+test('detectSideChatState isolates 主聊天 and matches bound 旁聊 AGY-Bridge', () => {
+  const mainDoc = makeEl('div', {}, [
+    makeEl('a', { attrs: { 'aria-current': 'page' } }, ['主聊天'])
+  ]);
+  mainDoc.title = 'Chat — 希尔薇';
+  const mainState = D.detectSideChatState(mainDoc, { pathname: '/', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
+  assert.equal(mainState.isMainChat, true);
+  assert.equal(mainState.sideChatMatched, false);
+
+  const sideDoc = makeEl('div', {}, [
+    makeEl('a', { attrs: { 'aria-current': 'page' } }, ['AGY-Bridge'])
+  ]);
+  sideDoc.title = 'Chat — 希尔薇';
+  const sideState = D.detectSideChatState(sideDoc, { pathname: '/chat/side-1', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
+  assert.equal(sideState.isMainChat, false);
+  assert.equal(sideState.sideChatMatched, true);
+  assert.equal(sideState.sideChatName, 'AGY-Bridge');
+});
+
+test('CompletionStateMachine: [AGY-DONE] fast-path, quiescence with toolActivity, timeout & abort', () => {
+  // 1. Fast-path sentinel
+  const sm1 = new P.CompletionStateMachine({
+    taskId: 't-sentinel',
+    baselineCount: 2,
+    baselineLastAssistantId: 'a1',
+    baselineLastAssistantHash: P.sha256Hex('old reply'),
+    startedAt: 1000,
+    quiescenceMs: 4000,
+    sentinelSettleMs: 800,
+    doneSentinel: '[AGY-DONE]'
+  });
+
+  const baseMsgs = [
+    { id: 'u1', role: 'user', content: 'hi' },
+    { id: 'a1', role: 'assistant', content: 'old reply' }
+  ];
+  assert.equal(sm1.evaluate({ messages: baseMsgs, busy: true, toolActivity: false }, 1500).state, 'pending');
+
+  const streamingMsgs = [
+    ...baseMsgs,
+    { id: 'u2', role: 'user', content: '[AGY-TASK #1] write hello' },
+    { id: 'a2', role: 'assistant', content: '```js\nconsole.log("hi");\n```\n[AGY-DONE]', quickReplies: ['继续'] }
+  ];
+  // Still busy -> must stay pending even though sentinel appeared
+  assert.equal(sm1.evaluate({ messages: streamingMsgs, busy: true, toolActivity: false }, 2000).state, 'pending');
+  // Busy cleared at t=2400 -> not yet 800ms since last change at t=2000
+  assert.equal(sm1.evaluate({ messages: streamingMsgs, busy: false, toolActivity: false }, 2400).state, 'pending');
+  // At t=2900 (900ms >= 800ms settle) -> completes via sentinel fast-path!
+  const done1 = sm1.evaluate({ messages: streamingMsgs, busy: false, toolActivity: false }, 2900);
+  assert.equal(done1.state, 'complete');
+  assert.equal(done1.result.ok, true);
+  assert.equal(done1.result.reason, 'sentinel');
+  assert.equal(done1.result.content, '```js\nconsole.log("hi");\n```');
+  assert.equal(done1.result.codeBlocks.length, 1);
+  assert.deepEqual(done1.result.quickReplies, ['继续']);
+
+  // 2. Quiescence fallback with toolActivity extending quiet window
+  const sm2 = new P.CompletionStateMachine({
+    taskId: 't-quiet',
+    baselineCount: 0,
+    startedAt: 0,
+    quiescenceMs: 3000,
+    toolQuiescenceMs: 7000
+  });
+  const replyMsgs = [{ id: 'a10', role: 'assistant', content: '已完成工作区文件分析' }];
+  assert.equal(sm2.evaluate({ messages: replyMsgs, busy: false, toolActivity: true }, 1000).state, 'pending');
+  // At 5000ms (4s quiet), still pending because hadToolActivity requires toolQuiescenceMs (7s)
+  assert.equal(sm2.evaluate({ messages: replyMsgs, busy: false, toolActivity: false }, 5000).state, 'pending');
+  // At 8100ms (7.1s quiet >= 7s) -> complete via quiescence
+  const done2 = sm2.evaluate({ messages: replyMsgs, busy: false, toolActivity: false }, 8100);
+  assert.equal(done2.state, 'complete');
+  assert.equal(done2.result.ok, true);
+  assert.equal(done2.result.reason, 'quiescence');
+
+  // 3. Timeout & abort
+  const sm3 = new P.CompletionStateMachine({ taskId: 't-to', baselineCount: 0, startedAt: 0, timeoutMs: 5000 });
+  const toRes = sm3.evaluate({ messages: [], busy: true, toolActivity: false }, 5001);
+  assert.equal(toRes.state, 'complete');
+  assert.equal(toRes.result.ok, false);
+  assert.equal(toRes.result.reason, 'timeout');
+
+  const sm4 = new P.CompletionStateMachine({ taskId: 't-ab', baselineCount: 0, startedAt: 0 });
+  const abRes = sm4.abort('user_stop', 1200);
+  assert.equal(abRes.ok, false);
+  assert.equal(abRes.reason, 'user_stop');
+});
+
+test('/agy slash command parser handles control commands, new, quoted cwd, mode, model, and invalid inputs', () => {
+  assert.deepEqual(P.parseSlashCommand('/agy status'), {
+    kind: 'control', controlAction: 'status', raw: '/agy status'
+  });
+  assert.deepEqual(P.parseSlashCommand('/agy stop'), {
+    kind: 'control', controlAction: 'stop', raw: '/agy stop'
+  });
+  assert.deepEqual(P.parseSlashCommand('/agy reset'), {
+    kind: 'control', controlAction: 'reset', raw: '/agy reset'
+  });
+  assert.deepEqual(P.parseSlashCommand('/agy'), {
+    kind: 'control', controlAction: 'help', raw: '/agy'
+  });
+
+  const complex = P.parseSlashCommand(
+    '/agy new cwd="c:\\Users\\DemoUser\\Downloads\\my-app v4.3" mode=plan model=gemini-2.5-pro 检查 package.json 和测试'
+  );
+  assert.equal(complex.kind, 'slash');
+  assert.equal(complex.newConversation, true);
+  assert.equal(complex.cwd, 'c:\\Users\\DemoUser\\Downloads\\my-app v4.3');
+  assert.equal(complex.mode, 'plan');
+  assert.equal(complex.model, 'gemini-2.5-pro');
+  assert.equal(complex.prompt, '检查 package.json 和测试');
+
+  const simple = P.parseSlashCommand('/agy cwd=my-app mode=accept-edits 修复构建错误');
+  assert.equal(simple.kind, 'slash');
+  assert.equal(simple.newConversation, false);
+  assert.equal(simple.cwd, 'my-app');
+  assert.equal(simple.mode, 'accept-edits');
+  assert.equal(simple.prompt, '修复构建错误');
+
+  assert.equal(P.parseSlashCommand('/agyfoo not a command'), null);
+  assert.equal(P.parseSlashCommand('普通聊天消息'), null);
+  assert.equal(P.parseSlashCommand('[AGY-STATUS] /agy stop'), null);
+});
+
+test('extractAgyCmdBlocks extracts valid closed blocks and ignores unclosed, malformed, or echoed blocks', () => {
+  const validReply = [
+    '好的，我来通知你的本地电脑执行检查：',
+    '```agy-cmd',
+    '{"id":"req-01","action":"run","cwd":"my-app","mode":"accept-edits","prompt":"运行 npm test 并汇总失败原因"}',
+    '```'
+  ].join('\n');
+
+  const parsed = P.extractAgyCmdBlocks(validReply);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].id, 'req-01');
+  assert.equal(parsed[0].action, 'run');
+  assert.equal(parsed[0].cwd, 'my-app');
+  assert.equal(parsed[0].mode, 'accept-edits');
+  assert.equal(parsed[0].prompt, '运行 npm test 并汇总失败原因');
+
+  // Unclosed streaming block must NOT trigger prematurely
+  const halfStreamed = '好的：\n```agy-cmd\n{"id":"req-02","action":"run","prompt":"尚未流式结束';
+  assert.deepEqual(P.extractAgyCmdBlocks(halfStreamed), []);
+
+  // Malformed JSON must be ignored safely
+  const malformed = '```agy-cmd\n{invalid json}\n```';
+  assert.deepEqual(P.extractAgyCmdBlocks(malformed), []);
+
+  // Bridge-echoed message containing an agy-cmd example must be ignored
+  const echoed = '[AGY-RESULT #1]\n```agy-cmd\n{"id":"req-03","action":"run","prompt":"loop!"}\n```';
+  assert.deepEqual(P.extractAgyCmdBlocks(echoed), []);
+});
+
+test('#14 Acceptance: Startup watermark, Echo suppression, AND manual PC Edge /agy & agy-cmd parity', () => {
+  const guard = new P.EchoGuard({ maxHashes: 500 });
+  const cfg = {
+    boundSideChat: 'AGY-Bridge',
+    strictSideChat: true,
+    reverse: {
+      enabled: true,
+      allowUserSlashCommand: true,
+      allowMuseDelegated: true,
+      slashPrefix: '/agy'
+    }
+  };
+
+  // Historical messages present on page load MUST NOT replay after startup watermark
+  const history = [
+    { id: 'old-u1', role: 'user', content: '/agy 旧的历史命令' },
+    { id: 'old-a1', role: 'assistant', content: '```agy-cmd\n{"id":"old-cmd","action":"run","prompt":"旧命令"}\n```' }
+  ];
+  guard.seedWatermark(history);
+
+  assert.deepEqual(
+    P.detectReverseTriggers(history, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false }),
+    []
+  );
+
+  // Programmatically injected bridge messages MUST be suppressed (both by prefix and SHA-256 echo hash)
+  const injectedTask = '[AGY-TASK #101 R1/5] 请分析这段代码';
+  const injectedStatus = '[AGY-STATUS #201] 正在本地执行任务…';
+  const injectedResult = '[AGY-RESULT #201] 全部 12 项测试通过';
+  const injectedCustom = '/agy this exact text was programmatically injected';
+  guard.recordOutbound(injectedTask);
+  guard.recordOutbound(injectedStatus);
+  guard.recordOutbound(injectedResult);
+  guard.recordOutbound(injectedCustom);
+
+  const withBridgeInjections = [
+    ...history,
+    { id: 'b1', role: 'user', content: injectedTask },
+    { id: 'b2', role: 'user', content: injectedStatus },
+    { id: 'b3', role: 'user', content: injectedResult },
+    { id: 'b4', role: 'user', content: injectedCustom }
+  ];
+  assert.deepEqual(
+    P.detectReverseTriggers(withBridgeInjections, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false }),
+    [],
+    'All programmatically injected bridge messages must be strictly suppressed'
+  );
+
+  // #14: User MANUALLY types `/agy ...` in the SAME PC Edge tab -> MUST NOT be suppressed!
+  const withManualEdgeCommand = [
+    ...withBridgeInjections,
+    { id: 'manual-edge-u1', role: 'user', content: '/agy cwd=my-app 检查 git status' }
+  ];
+  const manualTriggers = P.detectReverseTriggers(withManualEdgeCommand, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(manualTriggers.length, 1);
+  assert.equal(manualTriggers[0].source, 'extension_user');
+  assert.equal(manualTriggers[0].cwd, 'my-app');
+  assert.equal(manualTriggers[0].prompt, '检查 git status');
+
+  // Re-running tick on same messages must NOT duplicate the trigger
+  assert.deepEqual(
+    P.detectReverseTriggers(withManualEdgeCommand, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false }),
+    []
+  );
+
+  // #14: User manually chats naturally in PC Edge and Muse replies with ```agy-cmd``` block
+  const withMuseBlock = [
+    ...withManualEdgeCommand,
+    { id: 'manual-edge-u2', role: 'user', content: '帮我跑一下单元测试' },
+    {
+      id: 'manual-edge-a1',
+      role: 'assistant',
+      content: '好的，我马上让 Antigravity 帮你跑测试：\n```agy-cmd\n{"id":"edge-req-7","action":"run","prompt":"run unit tests"}\n```'
+    }
+  ];
+
+  // While Muse is still streaming (isBusy: true), wait until finished!
+  assert.deepEqual(
+    P.detectReverseTriggers(withMuseBlock, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: true }),
+    []
+  );
+
+  // Once Muse finishes generating (isBusy: false), dispatch cleanly!
+  const museTriggers = P.detectReverseTriggers(withMuseBlock, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(museTriggers.length, 1);
+  assert.equal(museTriggers[0].source, 'extension_muse');
+  assert.equal(museTriggers[0].triggerMessageId, 'muse:edge-req-7');
+  assert.equal(museTriggers[0].prompt, 'run unit tests');
+
+  // Strict side-chat guard: blocks reverse triggers when user is in 主聊天
+  const mainChatMsg = [
+    ...withMuseBlock,
+    { id: 'main-chat-u1', role: 'user', content: '/agy should not run in main chat' }
+  ];
+  assert.deepEqual(
+    P.detectReverseTriggers(mainChatMsg, { echoGuard: guard, config: cfg, sideChatMatched: false, sideChatName: '主聊天', isBusy: false }),
+    []
+  );
+});
+
+test('#39 Live muse.ai DOM regression: UUID user/assistant roles, "你：\\n" prefix strip, stopButton spatial guard, and sideChatName cleanup', () => {
+  // 1. Exact live div[role="log"][aria-label="聊天消息"] structure
+  const logEl = makeEl('div', {
+    attrs: { role: 'log', 'aria-label': '聊天消息' },
+    rect: { left: 320, top: 60, width: 520, height: 880, right: 840, bottom: 940 }
+  }, [
+    makeEl('div', {
+      attrs: { id: 'assistant-msg-00dbb65e-122b-4373-bf3d-96ee056bf385' },
+      rect: { left: 340, top: 100, width: 420, height: 120, right: 760, bottom: 220 }
+    }, [
+      makeEl('p', {}, ['我已经准备好了，随时可以开始。']),
+      makeEl('button', {}, ['查看状态']),
+      makeEl('button', {}, ['继续下一步'])
+    ]),
+    makeEl('div', {
+      attrs: { id: '3cdfd231-248f-46e0-86cf-2901b09b2ddc' },
+      rect: { left: 520, top: 260, width: 300, height: 48, right: 820, bottom: 308 }
+    }, [
+      makeEl('span', { className: 'sr-only' }, ['你：']),
+      makeEl('div', {}, ['你：\n/agy 现在呢'])
+    ])
+  ]);
+
+  const inputEl = makeEl('textarea', {
+    attrs: { 'aria-label': '消息', placeholder: '消息' },
+    rect: { left: 381, top: 1014, width: 420, height: 24, right: 801, bottom: 1038 }
+  });
+
+  // Wide right-sidebar activity card button (must NEVER match as stopButton!)
+  const falseSidebarBtn = makeEl('button', {
+    rect: { left: 919, top: 1479, width: 343, height: 74, right: 1262, bottom: 1553 }
+  }, ['继续 v4.1 源码修复Edited v4.1 source stop/cancel storyboard']);
+
+  const pageIdle = makeEl('div', {}, [
+    makeEl('a', { attrs: { 'aria-current': 'page' } }, ['AGY-Bridge2m']),
+    logEl,
+    makeEl('div', {}, [inputEl]),
+    makeEl('aside', {}, [falseSidebarBtn])
+  ]);
+  pageIdle.title = 'Chat — 希尔薇';
+
+  // Verify message list extraction & role classification
+  const { items } = D.findMessageListAndItems(pageIdle);
+  assert.equal(items.length, 2);
+
+  assert.equal(items[0].id, 'assistant-msg-00dbb65e-122b-4373-bf3d-96ee056bf385');
+  assert.equal(items[0].role, 'assistant');
+  assert.equal(items[0].content, '我已经准备好了，随时可以开始。');
+  assert.deepEqual(items[0].quickReplies, ['查看状态', '继续下一步']);
+
+  assert.equal(items[1].id, '3cdfd231-248f-46e0-86cf-2901b09b2ddc');
+  assert.equal(items[1].role, 'user');
+  assert.equal(items[1].content, '/agy 现在呢');
+
+  // Verify reverse trigger fires cleanly for extracted live user message
+  const guard = new P.EchoGuard({ maxHashes: 500 });
+  guard.seedWatermark([items[0]]);
+  const triggers = P.detectReverseTriggers(items, {
+    echoGuard: guard,
+    config: {
+      boundSideChat: 'AGY-Bridge',
+      strictSideChat: true,
+      reverse: { enabled: true, allowUserSlashCommand: true, allowMuseDelegated: true, slashPrefix: '/agy' }
+    },
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(triggers.length, 1);
+  assert.equal(triggers[0].source, 'extension_user');
+  assert.equal(triggers[0].prompt, '现在呢');
+
+  // Verify wide right-sidebar button is NOT detected as stopButton (busy: false)
+  const composerIdle = D.findComposerElements(pageIdle);
+  assert.equal(composerIdle.input, inputEl);
+  assert.equal(composerIdle.stopButton, null);
+  assert.equal(D.detectBusyState(pageIdle).busy, false);
+
+  // Verify compact composer stop button near textarea IS detected (busy: true)
+  const realStopBtn = makeEl('button', {
+    attrs: { 'aria-label': '停止生成' },
+    rect: { left: 810, top: 1008, width: 36, height: 36, right: 846, bottom: 1044 }
+  }, ['停止']);
+  const pageBusy = makeEl('div', {}, [
+    logEl,
+    makeEl('div', {}, [inputEl, realStopBtn]),
+    makeEl('aside', {}, [falseSidebarBtn])
+  ]);
+  const composerBusy = D.findComposerElements(pageBusy);
+  assert.equal(composerBusy.stopButton, realStopBtn);
+  assert.equal(D.detectBusyState(pageBusy).busy, true);
+
+  // Verify sideChatName strips trailing relative timestamps cleanly
+  assert.equal(D.cleanSideChatName('AGY-Bridge1m'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('AGY-Bridge2m'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('AGY-Bridge周日'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('AGY-Bridge刚刚'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('主聊天10:29'), '主聊天');
+
+  const sideState = D.detectSideChatState(pageIdle, { pathname: '/', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
+  assert.equal(sideState.sideChatName, 'AGY-Bridge');
+  assert.equal(sideState.sideChatMatched, true);
+  assert.equal(sideState.isMainChat, false);
+});
+
+test('#45 Live muse.ai split-header code blocks: DOM header above <pre> AND split-header agy-cmd detection', () => {
+  // 1. Live Muse DOM: language label + Copy/复制 button in header ABOVE <pre><code> (no language-* class)
+  const pyBubble = makeEl('div', { attrs: { id: 'assistant-msg-py-1' } }, [
+    makeEl('p', {}, ['这是判断质数的函数：']),
+    makeEl('div', { className: 'code-wrapper' }, [
+      makeEl('div', { className: 'code-header' }, [
+        makeEl('span', {}, ['python']),
+        makeEl('button', {}, ['复制'])
+      ]),
+      makeEl('pre', {}, [
+        makeEl('code', {}, ['def is_prime(n):\n    return n > 1 and all(n % i for i in range(2, int(n**0.5) + 1))'])
+      ])
+    ])
+  ]);
+
+  const pyExtracted = D.extractElementMarkdown(pyBubble);
+  assert.ok(pyExtracted.markdown.includes('```python\ndef is_prime(n):'));
+  assert.ok(!/^python\n/m.test(pyExtracted.markdown), 'Must not emit duplicated standalone python header line');
+  assert.ok(!pyExtracted.markdown.includes('复制'), 'Must ignore Copy/复制 header button text');
+  const pyBlocks = P.extractCodeBlocks(pyExtracted.markdown);
+  assert.equal(pyBlocks.length, 1);
+  assert.equal(pyBlocks[0].lang, 'python');
+  assert.ok(pyBlocks[0].code.startsWith('def is_prime(n):'));
+
+  // 2. Live Muse DOM: agy-cmd header ABOVE <pre><code> -> triggers detectReverseTriggers!
+  const agyCmdBubble = makeEl('div', { attrs: { id: 'assistant-msg-cmd-1' } }, [
+    makeEl('p', {}, ['好的，我来查询你的本地 Antigravity 状态：']),
+    makeEl('div', { className: 'code-wrapper' }, [
+      makeEl('div', { className: 'code-header' }, [
+        makeEl('span', {}, ['agy-cmd']),
+        makeEl('button', {}, ['Copy'])
+      ]),
+      makeEl('pre', {}, [
+        makeEl('code', {}, ['{\n  "action": "status"\n}'])
+      ])
+    ])
+  ]);
+
+  const cmdExtracted = D.extractElementMarkdown(agyCmdBubble);
+  assert.ok(cmdExtracted.markdown.includes('```agy-cmd\n{\n  "action": "status"\n}\n```'));
+  assert.ok(!/^agy-cmd\n/m.test(cmdExtracted.markdown));
+  const cmdBlocks = P.extractCodeBlocks(cmdExtracted.markdown);
+  assert.equal(cmdBlocks.length, 1);
+  assert.equal(cmdBlocks[0].lang, 'agy-cmd');
+
+  const guard = new P.EchoGuard({ maxHashes: 500 });
+  guard.seedWatermark([]);
+  const triggers = P.detectReverseTriggers(
+    [{ id: 'assistant-msg-cmd-1', role: 'assistant', content: cmdExtracted.markdown }],
+    {
+      echoGuard: guard,
+      config: {
+        boundSideChat: 'AGY-Bridge',
+        strictSideChat: true,
+        reverse: { enabled: true, allowUserSlashCommand: true, allowMuseDelegated: true, slashPrefix: '/agy' }
+      },
+      sideChatMatched: true,
+      sideChatName: 'AGY-Bridge',
+      isBusy: false
+    }
+  );
+  assert.equal(triggers.length, 1);
+  assert.equal(triggers[0].source, 'extension_muse');
+  assert.equal(triggers[0].controlAction, 'status');
+
+  // 3. Deeply nested wrapper where header & <pre> are separated -> foldSplitCodeBlockHeaders handles it
+  const deepBubble = makeEl('div', {}, [
+    makeEl('div', {}, [makeEl('div', {}, ['python'])]),
+    makeEl('div', {}, [makeEl('div', {}, [makeEl('pre', {}, [makeEl('code', {}, ['def is_prime(n):\n    return True'])])])])
+  ]);
+  const deepExtracted = D.extractElementMarkdown(deepBubble);
+  const deepBlocks = P.extractCodeBlocks(deepExtracted.markdown);
+  assert.equal(deepBlocks.length, 1);
+  assert.equal(deepBlocks[0].lang, 'python');
+  assert.ok(!/^python\n/m.test(deepExtracted.markdown));
+
+  // 4. Direct split-header raw text to extractAgyCmdBlocks (exact live Muse format!)
+  const rawSplitStatus = '好的：\n\nagy-cmd\n\n```\n{\n  "action": "status"\n}\n```';
+  const parsedSplit = P.extractAgyCmdBlocks(rawSplitStatus);
+  assert.equal(parsedSplit.length, 1);
+  assert.equal(parsedSplit[0].kind, 'control');
+  assert.equal(parsedSplit[0].controlAction, 'status');
+
+  // Split-header with ```json fence and run payload
+  const rawSplitRun = 'agy-cmd\n\n```json\n{"id":"split-1","action":"run","cwd":"my-app","prompt":"检查测试"}\n```';
+  const parsedSplitRun = P.extractAgyCmdBlocks(rawSplitRun);
+  assert.equal(parsedSplitRun.length, 1);
+  assert.equal(parsedSplitRun[0].id, 'split-1');
+  assert.equal(parsedSplitRun[0].prompt, '检查测试');
+
+  // Deduplication: header + ```agy-cmd tag on same block must yield exactly 1 result
+  const bothHeaderAndTag = 'agy-cmd\n\n```agy-cmd\n{"action":"status"}\n```';
+  assert.equal(P.extractAgyCmdBlocks(bothHeaderAndTag).length, 1);
+
+  // Unclosed split-header block must still be ignored
+  const unclosedSplit = 'agy-cmd\n\n```\n{"action":"status"';
+  assert.deepEqual(P.extractAgyCmdBlocks(unclosedSplit), []);
+});
+
+test('#58 Repeated /agy + EchoGuard DOM-ID tracking & Muse echo agy-cmd suppression', () => {
+  const cfg = {
+    boundSideChat: 'AGY-Bridge',
+    strictSideChat: true,
+    reverse: {
+      enabled: true,
+      allowUserSlashCommand: true,
+      allowMuseDelegated: true,
+      slashPrefix: '/agy'
+    }
+  };
+  const guard = new P.EchoGuard({ maxHashes: 500 });
+
+  // Existing history contains a previous identical `/agy 列出 Downloads 目录下有哪些项目文件夹` with an old UUID
+  const initialHistory = [
+    {
+      id: '3cdfd231-248f-46e0-86cf-2901b09b2ddc',
+      role: 'user',
+      content: '/agy 列出 Downloads 目录下有哪些项目文件夹'
+    },
+    {
+      id: 'assistant-msg-00dbb65e-122b-4373-bf3d-96ee056bf385',
+      role: 'assistant',
+      content: '好的，已收到。'
+    }
+  ];
+  guard.seedWatermark(initialHistory);
+
+  // Historical messages must not replay on startup
+  assert.deepEqual(
+    P.detectReverseTriggers(initialHistory, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false }),
+    []
+  );
+
+  // 1. User repeats the EXACT SAME `/agy 列出 Downloads 目录下有哪些项目文件夹` with a BRAND NEW UUID -> MUST trigger!
+  const withRepeatedPrompt = [
+    ...initialHistory,
+    {
+      id: '84b3d8fc-911e-4a77-b102-111111111111',
+      role: 'user',
+      content: '/agy 列出 Downloads 目录下有哪些项目文件夹'
+    }
+  ];
+  const trig1 = P.detectReverseTriggers(withRepeatedPrompt, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(trig1.length, 1);
+  assert.equal(trig1[0].source, 'extension_user');
+  assert.equal(trig1[0].prompt, '列出 Downloads 目录下有哪些项目文件夹');
+
+  // 2. Assistant replies to that user `/agy ...` with a redundant ```agy-cmd``` block (even with [AGY-STATUS] in between) -> MUST be suppressed!
+  const bridgeAck = '[AGY-STATUS #rev_1] 已收到任务，正在执行…';
+  guard.recordOutbound(bridgeAck);
+  const withMuseEchoCmd = [
+    ...withRepeatedPrompt,
+    { id: '99999999-aaaa-bbbb-cccc-000000000001', role: 'user', content: bridgeAck },
+    {
+      id: 'assistant-msg-echo-001',
+      role: 'assistant',
+      content: '我来帮你查一下：\n```agy-cmd\n{"id":"echo-plan-1","action":"run","mode":"plan","prompt":"列出 Downloads 目录"}\n```'
+    }
+  ];
+  const trigEcho = P.detectReverseTriggers(withMuseEchoCmd, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.deepEqual(trigEcho, [], 'Assistant agy-cmd immediately following user /agy must be suppressed');
+
+  // 3. Repeating `/agy status` twice with different UUIDs triggers BOTH times!
+  const status1 = [
+    ...withMuseEchoCmd,
+    { id: '11111111-2222-3333-4444-555555555551', role: 'user', content: '/agy status' }
+  ];
+  const s1 = P.detectReverseTriggers(status1, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false });
+  assert.equal(s1.length, 1);
+  assert.equal(s1[0].controlAction, 'status');
+
+  const status2 = [
+    ...status1,
+    { id: '11111111-2222-3333-4444-555555555552', role: 'user', content: '/agy status' }
+  ];
+  const s2 = P.detectReverseTriggers(status2, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false });
+  assert.equal(s2.length, 1);
+  assert.equal(s2[0].controlAction, 'status');
+
+  // 4. Assistant `agy-cmd` reply after a NORMAL natural-language user message STILL triggers!
+  const naturalTurn = [
+    ...status2,
+    { id: '22222222-3333-4444-5555-666666666661', role: 'user', content: '帮我查一下 Downloads 目录' },
+    {
+      id: 'assistant-msg-nat-001',
+      role: 'assistant',
+      content: '好的，马上让本地电脑执行：\n```agy-cmd\n{"id":"nat-cmd-1","action":"run","prompt":"列出 Downloads 目录"}\n```'
+    }
+  ];
+  const natTriggers = P.detectReverseTriggers(naturalTurn, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(natTriggers.length, 1);
+  assert.equal(natTriggers[0].source, 'extension_muse');
+  assert.equal(natTriggers[0].triggerMessageId, 'muse:nat-cmd-1');
+  assert.equal(natTriggers[0].prompt, '列出 Downloads 目录');
+
+  // Verify synthetic IDs still get content-hash watermarked (isRealDomId === false)
+  assert.equal(P.isRealDomId('84b3d8fc-911e-4a77-b102-111111111111'), true);
+  assert.equal(P.isRealDomId('assistant-msg-nat-001'), true);
+  assert.equal(P.isRealDomId('msg-idx-0'), false);
+  assert.equal(P.isRealDomId('syn-123'), false);
+  assert.equal(P.isRealDomId('user:0:abcdef1234567890'), false);
+  assert.equal(P.isRealDomId(''), false);
+
+  // Verify CJK no-space `/agy计算4545/8787` and `/agy：列出文件` parse cleanly while `/agyfoo` stays rejected
+  const noSpaceCjk = P.parseSlashCommand('/agy计算4545/8787');
+  assert.equal(noSpaceCjk?.kind, 'slash');
+  assert.equal(noSpaceCjk?.prompt, '计算4545/8787');
+  const colonCjk = P.parseSlashCommand('/agy：列出文件');
+  assert.equal(colonCjk?.kind, 'slash');
+  assert.equal(colonCjk?.prompt, '列出文件');
+  assert.equal(P.parseSlashCommand('/agyfoo'), null);
+});
+
+test('Extension Support Author modal, QR asset, and PixelPetPlayground follow strict MV3 CSP', () => {
+  const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
+  const popupCss = fs.readFileSync(path.join(EXT_DIR, 'popup.css'), 'utf8');
+  const pixelPetsSrc = fs.readFileSync(path.join(EXT_DIR, 'pixel-pets.js'), 'utf8');
+
+  // Required UI entrypoints & assets
+  assert.match(popupHtml, /id="btn-support-author"/);
+  assert.match(popupHtml, /id="support-overlay"/);
+  assert.match(popupHtml, /id="pet-canvas"/);
+  assert.match(popupHtml, /id="pet-bubble"/);
+  assert.match(popupHtml, /src="icons\/support-wechat-qr\.png"/);
+  assert.match(popupHtml, /<script src="pixel-pets\.js"><\/script>/);
+  assert.equal(fs.existsSync(path.join(EXT_DIR, 'icons', 'support-wechat-qr.png')), true);
+  assert.equal(fs.existsSync(path.join(EXT_DIR, '..', 'assets', 'support-wechat-qr.png')), true);
+
+  // Strict MV3 CSP: zero inline scripts, zero inline event handlers, zero external resource URLs
+  assert.doesNotMatch(popupHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.doesNotMatch(popupHtml, /\son[a-z]+\s*=/i);
+  assert.doesNotMatch(popupHtml, /<(?:script|link|img)[^>]+(?:src|href)=["']https?:\/\//i);
+  assert.doesNotMatch(popupCss, /url\(\s*['"]?https?:/i);
+
+  // PixelPetPlayground script executes cleanly in sandbox and exports expected API
+  const sandbox = {};
+  new Function('globalThis', 'window', pixelPetsSrc)(sandbox, sandbox);
+  assert.equal(typeof sandbox.MusePixelPets?.createPixelPetPlayground, 'function');
+  assert.ok(Array.isArray(sandbox.MusePixelPets?.CUTE_QUOTES));
+  assert.ok(sandbox.MusePixelPets.CUTE_QUOTES.length >= 6);
+});
+
+
+

@@ -1,0 +1,31 @@
+{
+  "name": "antigravity-muse-bridge",
+  "version": "2.0.0",
+  "description": "Zero-credential local bidirectional automation bridge between Google Antigravity Desktop (native SEP-1865 MCP Apps, Plugin Subagent, Desktop Relay Sidecar) and Meta Muse (Edge MV3 Extension).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "antigravity",
+    "meta-muse",
+    "mcp",
+    "mcp-apps",
+    "sep-1865",
+    "ai-agent",
+    "dual-model",
+    "edge-extension"
+  ],
+  "scripts": {
+    "start": "node daemon/server.mjs",
+    "test": "node --test tests/daemon.test.mjs tests/extension-logic.test.mjs tests/agy-integration.test.mjs",
+    "test:daemon": "node --test tests/daemon.test.mjs",
+    "test:extension": "node --test tests/extension-logic.test.mjs",
+    "test:agy": "node --test tests/agy-integration.test.mjs",
+    "build:ui": "node ui/build.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  }
+}

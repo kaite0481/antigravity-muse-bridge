@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install daemon dependencies
+        run: npm.cmd ci
+
+      - name: Build 3-view MCP App UI bundles
+        working-directory: ui
+        run: |
+          npm.cmd ci
+          node build.mjs
+
+      - name: Verify single-file UI bundles (CSP & syntax)
+        shell: pwsh
+        run: |
+          foreach ($name in @('sidebar.html', 'dashboard.html', 'card.html')) {
+            $p = Join-Path 'ui\dist' $name
+            if (-not (Test-Path $p)) { throw "Missing $p" }
+            $size = (Get-Item $p).Length
+            if ($size -gt 512000) { throw "$p exceeds 500 KiB ($size bytes)" }
+            $txt = [System.IO.File]::ReadAllText($p)
+            if ($txt -match '<script[^>]+src\s*=\s*["'']https?://') { throw "External script in $p" }
+            if ($txt -match '<link[^>]+href\s*=\s*["'']https?://') { throw "External stylesheet in $p" }
+          }
+
+      - name: Syntax-check extension & PowerShell scripts
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem 'extension\*.js') {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($f in Get-ChildItem 'scripts\*.ps1') {
+            $tokens = $null; $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) { throw "Parse error in $($f.Name): $($errs[0].Message)" }
+          }
+
+      - name: Run full automated test suite
+        run: npm.cmd test

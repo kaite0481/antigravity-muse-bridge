@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity ↔ Muse 双向自动交互控制台</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Emergency Control Bar -->
+    <header class="topbar">
+      <div class="topbar-main">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">⇄</div>
+          <div class="brand-text">
+            <h1>Antigravity ↔ Muse 双向自动交互控制台</h1>
+            <p class="brand-sub">Local Bridge Control Center · <span id="daemon-endpoint">127.0.0.1:18790</span></p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-token-modal" class="btn btn-ghost btn-sm" title="查看或手动设置本地 Bearer Token">
+            🔑 Token / 鉴权
+          </button>
+          <button type="button" id="btn-refresh-all" class="btn btn-ghost btn-sm" title="刷新全部状态与数据">
+            ↻ 刷新
+          </button>
+          <div class="divider-v" aria-hidden="true"></div>
+          <button type="button" id="btn-kill-switch" class="btn btn-kill" aria-pressed="false">
+            🛑 紧急停止 (Kill Switch)
+          </button>
+          <button type="button" id="btn-abort-current" class="btn btn-warn">
+            ⏹ 中断当前任务 (Abort)
+          </button>
+          <button type="button" id="btn-reset-lock" class="btn btn-secondary">
+            🔄 复位锁状态 (Reset)
+          </button>
+        </div>
+      </div>
+
+      <!-- Status Pills Strip -->
+      <div class="status-strip" role="status" aria-live="polite">
+        <div class="status-pill" id="pill-daemon">
+          <span class="dot"></span>
+          <span class="pill-label">Daemon</span>
+          <strong class="pill-value" id="val-daemon">连接中...</strong>
+        </div>
+
+        <div class="status-pill" id="pill-sse">
+          <span class="dot"></span>
+          <span class="pill-label">实时流 SSE</span>
+          <strong class="pill-value" id="val-sse">未连接</strong>
+        </div>
+
+        <div class="status-pill" id="pill-extension">
+          <span class="dot"></span>
+          <span class="pill-label">Edge 扩展</span>
+          <strong class="pill-value" id="val-extension">未知</strong>
+        </div>
+
+        <div class="status-pill" id="pill-sidechat">
+          <span class="dot"></span>
+          <span class="pill-label">绑定旁聊 (<span id="val-sidechat-name">AGY-Bridge</span>)</span>
+          <strong class="pill-value" id="val-sidechat">未知</strong>
+        </div>
+
+        <div class="status-pill" id="pill-lock">
+          <span class="dot"></span>
+          <span class="pill-label">锁状态</span>
+          <strong class="pill-value mono" id="val-lock">IDLE</strong>
+        </div>
+
+        <div class="status-pill" id="pill-agy">
+          <span class="dot"></span>
+          <span class="pill-label">agy.exe 认证</span>
+          <strong class="pill-value" id="val-agy">检测中...</strong>
+        </div>
+      </div>
+
+      <!-- agy.exe Auth Alert Banner (highlighted when unauthenticated) -->
+      <div id="agy-auth-banner" class="alert-banner hidden" role="alert">
+        <div class="alert-banner-content">
+          <span class="alert-icon">⚠️</span>
+          <div>
+            <strong>Goal 2 (反向控制) 尚未授权登录 `agy.exe`</strong>
+            <span id="agy-auth-msg">请在 Windows 终端运行以下命令完成一次性 OAuth 授权登录：</span>
+            <code class="inline-cmd" id="agy-login-cmd">%USERPROFILE%\.gemini\bin\agy.exe</code>
+          </div>
+        </div>
+        <button type="button" id="btn-copy-agy-cmd" class="btn btn-sm btn-warn">复制登录命令</button>
+      </div>
+
+      <!-- Kill Switch Active Banner -->
+      <div id="kill-switch-banner" class="alert-banner alert-danger hidden" role="alert">
+        <div class="alert-banner-content">
+          <span class="alert-icon">🛑</span>
+          <div>
+            <strong>紧急停止 (Kill Switch) 已激活！</strong>
+            <span>所有正向派活与反向执行均已拦截。确认安全后点击右上角「🛑 紧急停止」或「🔄 复位锁状态」恢复。</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs-bar" aria-label="控制台功能区">
+      <button type="button" class="tab-btn active" data-tab="forward">
+        <span>🔁 概览 &amp; 正向闭环</span>
+        <span class="tab-badge hidden" id="badge-forward">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="reverse">
+        <span>📱 反向远程控制</span>
+        <span class="tab-badge hidden" id="badge-reverse">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="dom">
+        <span>🎯 DOM 校准</span>
+        <span class="tab-badge hidden" id="badge-dom">!</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="config">
+        <span>⚙️ 安全与参数配置</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="logs">
+        <span>📜 实时审计日志</span>
+        <span class="tab-badge" id="badge-logs">0</span>
+      </button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- TAB 1: Forward Loop -->
+      <section id="tab-forward" class="tab-panel active">
+        <!-- Quick Metrics -->
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <span class="metric-label">当前正向轮次</span>
+            <strong class="metric-value mono" id="metric-forward-round">0 / 5</strong>
+            <span class="metric-sub" id="metric-forward-session">无活动会话</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">扩展心跳 / 标签页</span>
+            <strong class="metric-value" id="metric-ext-tab">未连接</strong>
+            <span class="metric-sub mono" id="metric-ext-seen">-</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">防回声指纹池</span>
+            <strong class="metric-value mono" id="metric-echo-count">0</strong>
+            <span class="metric-sub">防止桥接消息自我触发</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">历史累计派活</span>
+            <strong class="metric-value mono" id="metric-total-stats">0 / 0</strong>
+            <span class="metric-sub">正向任务 / 反向任务</span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <!-- Left: Active Session + Manual Forward Test -->
+          <div class="col-stack">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>🔄 活动正向会话 (Active Forward Session)</h2>
+                  <p class="card-desc">Goal 1: Antigravity → Muse (`AGY-Bridge`) 多轮闭环进度</p>
+                </div>
+                <button type="button" id="btn-close-active-session" class="btn btn-sm btn-secondary hidden">
+                  关闭当前会话
+                </button>
+              </div>
+              <div id="active-forward-container" class="card-body">
+                <div class="empty-state">当前没有正在运行的正向会话 (IDLE)</div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>🧪 手动测试派活 (Goal 1 Forward Test)</h2>
+                  <p class="card-desc">直接向 Muse `AGY-Bridge` 旁聊发送任务，测试发送、静默检测与回复提取</p>
+                </div>
+              </div>
+              <form id="form-forward-send" class="card-body form-stack">
+                <div class="form-group">
+                  <label for="fwd-prompt">任务提示词 (Prompt)</label>
+                  <textarea id="fwd-prompt" rows="4" required placeholder="例如：请用 TypeScript 写一个防抖函数 debounce，包含完整类型定义并在结尾输出 [AGY-DONE]"></textarea>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="fwd-session-id">Session ID (留空自动新建)</label>
+                    <input type="text" id="fwd-session-id" class="mono" placeholder="可选：复用现有 sessionId" />
+                  </div>
+                  <div class="form-group">
+                    <label for="fwd-max-rounds">最大轮次 (maxRounds)</label>
+                    <input type="number" id="fwd-max-rounds" min="1" max="30" placeholder="默认按配置 (5)" />
+                  </div>
+                </div>
+
+                <div class="checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="fwd-append-sentinel" checked />
+                    <span>自动附加 `[AGY-DONE]` 完成哨兵指令</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="fwd-wait-reply" checked />
+                    <span>同步等待 Muse 回复 (`waitForReply`)</span>
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" id="btn-fwd-submit" class="btn btn-primary">
+                    🚀 发送测试任务到 Muse
+                  </button>
+                  <button type="button" id="btn-fwd-wait-last" class="btn btn-secondary hidden">
+                    ⏳ 等待当前任务回复
+                  </button>
+                </div>
+
+                <div id="fwd-test-result" class="result-box hidden"></div>
+              </form>
+            </article>
+          </div>
+
+          <!-- Right: Recent Forward Sessions + Live Muse SideChat History -->
+          <div class="col-stack">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>📚 最近正向会话与回复</h2>
+                  <p class="card-desc">点击会话可查看每轮发送内容、Muse 回复及提取代码块</p>
+                </div>
+                <button type="button" id="btn-refresh-forward" class="btn btn-sm btn-ghost">刷新</button>
+              </div>
+              <div id="recent-forward-list" class="card-body list-stack">
+                <div class="empty-state">暂无正向会话记录</div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>💬 `AGY-Bridge` 旁聊消息快照</h2>
+                  <p class="card-desc">实时拉取当前绑定旁聊内最近消息 (`GET /api/v1/forward/history`)</p>
+                </div>
+                <button type="button" id="btn-load-muse-history" class="btn btn-sm btn-secondary">拉取旁聊消息</button>
+              </div>
+              <div id="muse-history-list" class="card-body list-stack">
+                <div class="empty-state">点击「拉取旁聊消息」查看 Edge 扩展当前读取到的 Muse 消息流</div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Reverse Control -->
+      <section id="tab-reverse" class="tab-panel">
+        <div class="two-col">
+          <!-- Left: Active & Recent Reverse Tasks + Manual Dispatch -->
+          <div class="col-stack">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>⚡ 反向任务队列与执行历史 (`agy.exe`)</h2>
+                  <p class="card-desc">Goal 2: 来自手机 Muse `/agy`、希尔薇 `agy-cmd` 或 API 的本机执行任务</p>
+                </div>
+                <button type="button" id="btn-refresh-reverse" class="btn btn-sm btn-ghost">刷新</button>
+              </div>
+              <div id="reverse-tasks-list" class="card-body list-stack">
+                <div class="empty-state">暂无反向控制任务</div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>🧪 手动反向派活测试 (Reverse Dispatch)</h2>
+                  <p class="card-desc">模拟手机端向本机 `agy.exe` 派发任务 (`POST /api/v1/reverse/dispatch`)</p>
+                </div>
+              </div>
+              <form id="form-reverse-dispatch" class="card-body form-stack">
+                <div class="form-group">
+                  <label for="rev-prompt">执行指令 (Prompt)</label>
+                  <textarea id="rev-prompt" rows="3" required placeholder="例如：列出当前工作目录的文件结构并检查 package.json 脚本"></textarea>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="rev-cwd">工作目录 (cwd)</label>
+                    <input type="text" id="rev-cwd" class="mono" placeholder="留空使用 defaultCwd" />
+                  </div>
+                  <div class="form-group">
+                    <label for="rev-mode">执行模式 (mode)</label>
+                    <select id="rev-mode">
+                      <option value="">默认 (按配置)</option>
+                      <option value="plan">plan (只读规划)</option>
+                      <option value="accept-edits">accept-edits (允许编辑文件)</option>
+                      <option value="auto">auto (全自动命令/编辑)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="rev-model">模型覆写 (model, 可选)</label>
+                    <input type="text" id="rev-model" class="mono" placeholder="留空使用默认模型" />
+                  </div>
+                  <div class="form-group">
+                    <label for="rev-conv-id">Conversation ID (可选)</label>
+                    <input type="text" id="rev-conv-id" class="mono" placeholder="留空或勾选新建对话" />
+                  </div>
+                </div>
+
+                <div class="checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="rev-new-conv" />
+                    <span>开启全新 Antigravity 对话 (`newConversation`)</span>
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" id="btn-rev-submit" class="btn btn-primary">
+                    ⚡ 派发到本机 agy.exe
+                  </button>
+                </div>
+              </form>
+            </article>
+          </div>
+
+          <!-- Right: Mobile Muse Cheatsheet & Prompt Template -->
+          <div class="col-stack">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>📱 Muse 快捷指令与系统提示词模板</h2>
+                  <p class="card-desc">在手机 Muse App 或电脑 Edge 网页端 `AGY-Bridge` 旁聊中均适用以下指令与「希尔薇」自动调度协议</p>
+                </div>
+              </div>
+              <div class="card-body form-stack">
+                <div class="template-block">
+                  <div class="template-header">
+                    <strong>1. `/agy` 手机直连指令速查表 (User Slash Commands)</strong>
+                    <button type="button" class="btn btn-sm btn-secondary copy-template-btn" data-target="tpl-slash-cheatsheet">
+                      📋 一键复制
+                    </button>
+                  </div>
+                  <pre id="tpl-slash-cheatsheet" class="code-template">/agy &lt;你的任务描述&gt;                          # 在默认工作目录执行本机 Antigravity 任务（支持 /agy计算1+1 免空格）
+/agy cwd="C:\Users\&lt;YourUser&gt;\Downloads\my-app" &lt;任务&gt;  # 指定允许的工作区目录
+/agy mode=plan &lt;任务&gt;                       # 只读分析/出方案，不修改文件
+/agy mode=accept-edits &lt;任务&gt;               # 允许读写代码文件
+/agy mode=auto &lt;任务&gt;                       # 允许自动编辑并运行终端命令/测试
+/agy new &lt;任务&gt;                             # 开启全新会话上下文，不延续上轮对话
+/agy new mode=auto &lt;任务&gt;                   # 组合参数：新对话 + auto 模式
+/agy status                                 # 查询电脑端守护进程与任务队列状态
+/agy stop                                   # 立即中断当前任务（也支持 /agy abort）
+/agy reset                                  # 复位锁状态并解除中断标志
+/agy help                                   # 查看可用指令说明</pre>
+                </div>
+
+                <div class="template-block">
+                  <div class="template-header">
+                    <strong>2. 发给「希尔薇」的 `agy-cmd` 协议提示词（自然语言指挥电脑）</strong>
+                    <button type="button" class="btn btn-sm btn-secondary copy-template-btn" data-target="tpl-silvia-prompt">
+                      📋 一键复制
+                    </button>
+                  </div>
+                  <pre id="tpl-silvia-prompt" class="code-template">【系统协作协议：本机 Antigravity 远程代理】
+你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 `AGY-Bridge` 旁聊生效）。
+当我在手机上用自然语言让你“检查电脑项目 / 改代码 / 跑测试 / 看文件”时，请不要自己编造本机文件结果，而是直接输出一个标准 `agy-cmd` JSON 代码块来唤醒本机 Antigravity 执行：
+
+```agy-cmd
+{
+  "action": "run",
+  "prompt": "具体清晰地描述要让电脑上 Antigravity 执行的任务",
+  "mode": "auto"
+}
+```
+
+可用 `action` 值：`"run"`（执行任务，支持可选 `"newConversation": true`、`"model"`、`"cwd"`）、`"status"`、`"stop"`、`"reset"`。
+规则：
+1. 每次只输出一个封闭的 ```agy-cmd``` 代码块，并等待系统自动回传 `[AGY-STATUS]` 与 `[AGY-RESULT]` 后再向我汇报结果。
+2. 如果我发的消息本身以 `/agy` 开头，说明本地桥接已直接接管，你无需再重复输出 `agy-cmd`。
+3. 严禁把 `[AGY-TASK`、`[AGY-STATUS`、`[AGY-RESULT`、`[AGY-ERR` 开头的消息再次转成 `agy-cmd`，避免死循环。</pre>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DOM Calibration -->
+      <section id="tab-dom" class="tab-panel">
+        <div class="two-col">
+          <!-- Left: Editable Selectors -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>🧩 Muse DOM 选择器配置 (`selectors.json`)</h2>
+                <p class="card-desc">更新时间：<span id="sel-updated-at" class="mono">-</span> · 来源：<span id="sel-source" class="mono">-</span></p>
+              </div>
+              <div class="btn-group">
+                <button type="button" id="btn-inspect-dom" class="btn btn-sm btn-primary">
+                  🔍 探测 Muse DOM
+                </button>
+                <button type="button" id="btn-start-picker" class="btn btn-sm btn-secondary">
+                  🎯 启动点选校准
+                </button>
+              </div>
+            </div>
+
+            <form id="form-selectors" class="card-body form-stack">
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="sel-input">输入框 (`input`)</label>
+                  <input type="text" id="sel-input" class="mono" placeholder="CSS selector" />
+                </div>
+                <div class="form-group">
+                  <label for="sel-sendButton">发送按钮 (`sendButton`)</label>
+                  <input type="text" id="sel-sendButton" class="mono" placeholder="CSS selector" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="sel-messageList">消息容器 (`messageList`)</label>
+                  <input type="text" id="sel-messageList" class="mono" placeholder="CSS selector" />
+                </div>
+                <div class="form-group">
+                  <label for="sel-messageItem">单条消息 (`messageItem`)</label>
+                  <input type="text" id="sel-messageItem" class="mono" placeholder="CSS selector" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="sel-stopButton">停止生成按钮 (`stopButton`)</label>
+                  <input type="text" id="sel-stopButton" class="mono" placeholder="CSS selector" />
+                </div>
+                <div class="form-group">
+                  <label for="sel-sideChatTitle">旁聊标题 (`sideChatTitle`)</label>
+                  <input type="text" id="sel-sideChatTitle" class="mono" placeholder="CSS selector" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="sel-quickReplyContainer">快捷回复按钮区 (`quickReplyContainer`)</label>
+                  <input type="text" id="sel-quickReplyContainer" class="mono" placeholder="CSS selector" />
+                </div>
+                <div class="form-group">
+                  <label for="sel-toolActivity">工具调用状态 (`toolActivity`)</label>
+                  <input type="text" id="sel-toolActivity" class="mono" placeholder="CSS selector" />
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">💾 保存选择器 (`PUT /api/v1/selectors`)</button>
+                <button type="button" id="btn-reload-selectors" class="btn btn-ghost">重新加载</button>
+              </div>
+            </form>
+          </article>
+
+          <!-- Right: DOM Snapshot & Suggested Selectors -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔬 DOM 探测快照与建议选择器</h2>
+                <p class="card-desc">脱敏结构化快照（不含敏感凭据），可一键应用探测建议</p>
+              </div>
+              <button type="button" id="btn-apply-suggested" class="btn btn-sm btn-secondary hidden">
+                ✨ 一键填入建议选择器
+              </button>
+            </div>
+            <div class="card-body form-stack">
+              <div>
+                <h3 class="sub-heading">建议选择器 (Suggested Selectors)</h3>
+                <pre id="dom-suggested-view" class="code-box">尚未执行 DOM 探测。点击左侧「🔍 探测 Muse DOM」获取实时页面结构。</pre>
+              </div>
+              <div>
+                <h3 class="sub-heading">页面结构快照 (Sanitized DOM Snapshot)</h3>
+                <pre id="dom-snapshot-view" class="code-box code-tall">等待探测数据...</pre>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 4: Config -->
+      <section id="tab-config" class="tab-panel">
+        <form id="form-config" class="card">
+          <div class="card-header">
+            <div>
+              <h2>⚙️ 安全边界与运行参数配置 (`config.json`)</h2>
+              <p class="card-desc">修改后通过 `PUT /api/v1/config` 深度合并并持久化，实时同步给 Edge 扩展</p>
+            </div>
+            <div class="btn-group">
+              <button type="button" id="btn-reload-config" class="btn btn-ghost btn-sm">重新加载</button>
+              <button type="submit" class="btn btn-primary btn-sm">💾 保存全部配置</button>
+            </div>
+          </div>
+
+          <div class="card-body config-grid">
+            <!-- Section A: SideChat Isolation -->
+            <fieldset class="config-section">
+              <legend>🔒 频道绑定与隔离</legend>
+              <div class="form-group">
+                <label for="cfg-boundSideChat">绑定旁聊名称 (`boundSideChat`)</label>
+                <input type="text" id="cfg-boundSideChat" placeholder="AGY-Bridge" />
+              </div>
+              <label class="checkbox-label">
+                <input type="checkbox" id="cfg-strictSideChat" />
+                <span>严格模式 (`strictSideChat`) — 仅当 Muse 当前窗口标题/URL 匹配绑定旁聊时才允许读写</span>
+              </label>
+            </fieldset>
+
+            <!-- Section B: Forward Loop -->
+            <fieldset class="config-section">
+              <legend>🔁 正向闭环参数 (`forward`)</legend>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cfg-fwd-maxRounds">最大轮次 (`maxRounds`)</label>
+                  <input type="number" id="cfg-fwd-maxRounds" min="1" max="50" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fwd-doneSentinel">完成哨兵 (`doneSentinel`)</label>
+                  <input type="text" id="cfg-fwd-doneSentinel" class="mono" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cfg-fwd-perTurnTimeoutMs">单轮超时 ms (`perTurnTimeoutMs`)</label>
+                  <input type="number" id="cfg-fwd-perTurnTimeoutMs" min="5000" step="1000" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fwd-totalSessionTimeoutMs">会话总超时 ms (`totalSessionTimeoutMs`)</label>
+                  <input type="number" id="cfg-fwd-totalSessionTimeoutMs" min="10000" step="1000" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cfg-fwd-quiescenceMs">文本静默判定 ms (`quiescenceMs`)</label>
+                  <input type="number" id="cfg-fwd-quiescenceMs" min="500" step="500" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fwd-toolQuiescenceMs">工具静默判定 ms (`toolQuiescenceMs`)</label>
+                  <input type="number" id="cfg-fwd-toolQuiescenceMs" min="1000" step="500" />
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- Section C: Reverse Control & Security -->
+            <fieldset class="config-section config-section-wide">
+              <legend>🛡️ 反向控制与工作区白名单 (`reverse`)</legend>
+              <div class="checkbox-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cfg-rev-enabled" />
+                  <span>启用反向控制 (`reverse.enabled`)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cfg-rev-allowUserSlash" />
+                  <span>允许用户 `/agy` 指令 (`allowUserSlashCommand`)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cfg-rev-allowMuseDelegated" />
+                  <span>允许希尔薇 `agy-cmd` 委派 (`allowMuseDelegated`)</span>
+                </label>
+              </div>
+
+              <div class="form-row-3">
+                <div class="form-group">
+                  <label for="cfg-rev-agyMode">Antigravity 权限模式 (`agyMode`)</label>
+                  <select id="cfg-rev-agyMode">
+                    <option value="plan">plan (只读规划，最安全)</option>
+                    <option value="accept-edits">accept-edits (允许编辑白名单内文件)</option>
+                    <option value="auto">auto (允许自动编辑并运行命令)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-rev-slashPrefix">斜杠前缀 (`slashPrefix`)</label>
+                  <input type="text" id="cfg-rev-slashPrefix" class="mono" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-rev-timeoutMs">任务超时 ms (`timeoutMs`)</label>
+                  <input type="number" id="cfg-rev-timeoutMs" min="10000" step="5000" />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="cfg-rev-defaultCwd">默认工作目录 (`defaultCwd`)</label>
+                <input type="text" id="cfg-rev-defaultCwd" class="mono" />
+              </div>
+
+              <div class="form-group">
+                <label for="cfg-rev-allowedWorkspaces">允许访问的本机工作区目录白名单 (`allowedWorkspaces`，每行一个绝对路径)</label>
+                <textarea id="cfg-rev-allowedWorkspaces" rows="4" class="mono" placeholder="C:\Users\<YourUser>\Downloads"></textarea>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 5: Live Logs -->
+      <section id="tab-logs" class="tab-panel">
+        <article class="card logs-card">
+          <div class="card-header">
+            <div class="log-filters">
+              <div class="filter-pills" role="group" aria-label="日志分类过滤">
+                <button type="button" class="filter-pill active" data-filter="all">全部 (all)</button>
+                <button type="button" class="filter-pill" data-filter="forward">正向 (forward)</button>
+                <button type="button" class="filter-pill" data-filter="reverse">反向 (reverse)</button>
+                <button type="button" class="filter-pill" data-filter="ws">扩展通信 (ws)</button>
+                <button type="button" class="filter-pill" data-filter="error">错误 (error)</button>
+              </div>
+              <input type="search" id="log-search" class="log-search" placeholder="搜索日志关键词..." />
+            </div>
+
+            <div class="btn-group">
+              <button type="button" id="btn-log-autoscroll" class="btn btn-sm btn-secondary" aria-pressed="true">
+                ⬇ 自动滚动: 开
+              </button>
+              <button type="button" id="btn-log-refresh" class="btn btn-sm btn-ghost">刷新</button>
+              <button type="button" id="btn-log-clear" class="btn btn-sm btn-ghost">清空视图</button>
+            </div>
+          </div>
+
+          <div id="logs-stream" class="logs-stream" role="log" aria-live="off">
+            <div class="empty-state">等待实时日志流...</div>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <!-- Token Modal (Bootstrap fallback & Token copy) -->
+  <div id="token-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="token-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="token-modal-title">🔑 本地 Bridge Bearer Token</h3>
+        <button type="button" id="btn-close-token-modal" class="btn btn-sm btn-ghost" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <p class="card-desc">
+          正常情况下控制台会通过同源 <code>/api/v1/bootstrap</code> 自动获取令牌并保存在当前标签页的 <code>sessionStorage</code> 中。
+          如果自动获取失败，或你需要将 Token 粘贴到 Edge 扩展弹窗中，可在此查看或手动输入。
+        </p>
+        <div class="form-group">
+          <label for="modal-token-input">当前 Bearer Token</label>
+          <div class="input-with-btn">
+            <input type="text" id="modal-token-input" class="mono" placeholder="粘贴 64 位十六进制 Token..." />
+            <button type="button" id="btn-copy-token" class="btn btn-secondary">复制</button>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" id="btn-save-manual-token" class="btn btn-primary">应用并重连</button>
+          <button type="button" id="btn-retry-bootstrap" class="btn btn-secondary">重新自动 Bootstrap</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

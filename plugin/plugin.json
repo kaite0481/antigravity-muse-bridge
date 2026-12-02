@@ -1,0 +1,12 @@
+{
+  "name": "muse-bridge",
+  "displayName": "Muse Bridge",
+  "description": "Antigravity Desktop native bidirectional bridge for Meta Muse (希尔薇): 3-view Frosted Graphite MCP Apps (sidebar, global dashboard, inline cards), first-class muse subagent, verified bounded loop, and Desktop-visible reverse conversations.",
+  "version": "2.0.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Muse 协同 sidebar and check bridge & side-chat connection status",
+    "Delegate a coding or review task to @muse and verify the result locally in a bounded loop",
+    "Open Muse 协同大盘 to inspect telemetry, live Antigravity ↔ Muse chat, and Desktop Relay status"
+  ]
+}

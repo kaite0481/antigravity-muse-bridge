@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
+
+## [2.0.0] - 2026-12-03
+
+### Added
+- **Native Antigravity Desktop 3-View MCP Apps (`ui/src/*` → `ui/dist/*.html`)**:
+  - Frosted Graphite light/dark auto-themed UI adapted from MIT `poliucode/antigravity-codex-mcp`:
+    - Right Side Pane (`aux_pane` ·「Muse 协同」): 7-state particle orb, live Antigravity ↔ Muse chat feed, inline composer, quick New Chat & Abort controls.
+    - Left Sidebar Full-Page Monitor (`global` ·「Muse 协同大盘」): 4 KPIs, 7-day trend chart, split dual-model chat viewer, unified timeline & logs, DOM calibration, and safety config.
+    - Inline Chat Cards (`card.html`) attached to `muse_ask` / `muse_send_task` / `muse_wait_response`.
+  - Zero-token-burn `visibility: ["app"]` MCP tools (`muse_app_snapshot`, `muse_app_logs`, `muse_app_send`, `muse_app_reverse`, `muse_app_control`, `muse_app_config`, `muse_app_inspect_dom`).
+- **First-Class Plugin Subagent & Orchestration Bundle (`plugin/`)**:
+  - `agents/muse.md` (`muse` subagent), `rules/AGENTS.md`, `skills/muse-loop/SKILL.md`, `assets/logo.svg`, passing `agy.exe plugin validate --strict` with 0 errors and 0 warnings.
+- **Visible Desktop Reverse Conversations (`plugin/sidecars/desktop_relay/`)**:
+  - Managed Antigravity Sidecar connecting to `/ws/desktop-relay`, creating visible conversations in Antigravity Desktop's `Conversations` sidebar via `ConversationService/CreateConversation`, reading `transcript.jsonl` / `transcript_full.jsonl`, and automatically falling back to `agy.exe` CLI when Desktop is closed.
+  - Pre-flight & mid-poll deleted-conversation detection that auto-creates a fresh visible conversation instead of hanging in `REVERSE_BUSY`.
+- **Session Context Management & Zero-Replay Guards**:
+  - `POST /api/v1/control/clear-context` & `POST /api/v1/control/new-conversation` (exposed in「系统控制」and「Muse 协同」side pane), creating an empty idle visible Desktop conversation on demand (0 LLM tokens).
+  - Persistent `seenTriggerIds` in Daemon `state.json` + Edge `chrome.storage.local` + Quiescent SPA Hydration Barrier + `ext.page_loaded` auto-context reset so opening/refreshing Muse never replays historical messages.
+- **Extension Support Author & Interactive Pixel Pet Playground (`extension/popup.*`, `extension/pixel-pets.js`)**:
+  - Subtle `♥ 支持作者` header pill button + frosted dark glass Support Author view (pure local MV3 CSP Canvas) featuring WeChat QR code, interactive mood pills, and 6 clickable pixel pets on a rainbow runway.
+- **Zero-AI Turnkey Windows Installer & 9-in-1 Toolbox**:
+  - Upgraded `一键部署到新电脑.bat` + `scripts/deploy-new-pc.ps1`: auto-detects Node.js >= 22 LTS with one-confirm `winget` installation & live PATH refresh, fast ready-check by default (`-RunTests` opt-in), auto-copies the local Bearer Token to Windows clipboard, and offers one-key opening of `edge://extensions` + `https://muse.ai/`.
+  - Added `管理工具箱.bat` + `scripts/toolbox.ps1` (UTF-8 with BOM for crisp Windows PowerShell 5.1 Chinese UI): 1–9 interactive menu for one-click deploy/repair, Token copy + Edge launch, 10-point `doctor`, start/restart/stop daemon, GUI folder picker to add `allowedWorkspaces` (with live hot-push via `PUT /api/v1/config`), `agy.exe` login, Dashboard launch, autostart uninstall, and automated test execution.
+  - Added `.gitattributes` enforcing CRLF for `.bat`/`.ps1`/`.vbs` and LF for `plugin/**`; full UTF-8 Chinese/space folder path support across `mcp/mcp-stdio.mjs` and `daemon/server.mjs`, dynamic `os.homedir()` defaults, and automatic Windows System Proxy inheritance for `agy.exe` with `NO_PROXY=127.0.0.1,localhost`.
+
+### Fixed
+- Fixed live `https://muse.ai/` DOM role classification (bare UUID user bubbles + `"你：\n"` SR-only prefix stripping), split-header code-block language folding (`python` / `agy-cmd`), and spatial/size guards preventing right-sidebar task cards from triggering false `busy: true`.
+- Fixed repeated identical `/agy` commands being dropped by content-hash watermarking, added 20s user-`/agy` suppression of redundant Muse `agy-cmd` echoes, prevented Muse from downgrading `agyMode` to `plan` (`allowMuseModeOverride: false`), and added CJK no-space `/agy计算...` support.
+- Fixed non-blocking `GET /api/v1/status` (`agyHealth` stale-while-revalidate) so MCP App polling never times out.
+- Fixed `saveState()` preserving `seenTriggerIds` across daemon restarts.
+- Fixed throttled background-tab race where a mobile `/agy` + instant Muse reply arriving in the same tick could be misclassified as a bulk history jump, while preserving scrollback prepend and brand-new empty side-chat hydration safety.
+- Enforced `allowedWorkspaces` boundary validation on `POST /api/v1/control/new-conversation`, explicit `newConversation` forwarding in `ReverseManager`, `Shell.Application` headless fallback in `start-daemon.ps1`, and explicit Node.js `>= 22` built-in WebSocket check in `desktop_relay/relay.mjs`.

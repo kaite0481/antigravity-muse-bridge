@@ -1,0 +1,7 @@
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.vbs text eol=crlf
+plugin/** text eol=lf
+*.png binary
+*.ico binary
+*.zip binary
