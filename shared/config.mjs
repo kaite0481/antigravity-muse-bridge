@@ -8,6 +8,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   port: 18790,
   boundSideChat: 'AGY-Bridge',
   strictSideChat: true,
+  boundThreadPaths: {},
   forward: {
     maxRounds: 5,
     perTurnTimeoutMs: 300000,
@@ -164,6 +165,21 @@ export function loadOrCreateToken(homeDir) {
   return token;
 }
 
+export function normalizeBoundThreadPaths(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    const key = String(k ?? '').trim().toLowerCase();
+    if (!key || typeof v !== 'string') continue;
+    const cleanPath = v.trim().replace(/\/+$/, '');
+    if (/^\/(?:thread|chat)\/[^/\s?#]+/i.test(cleanPath)) {
+      out[key] = cleanPath;
+    }
+  }
+  return out;
+}
+
 export function normalizeConfig(raw) {
   const merged = deepMerge(DEFAULT_CONFIG, raw || {});
   // Enforce loopback-only bind host for security
@@ -173,6 +189,7 @@ export function normalizeConfig(raw) {
     : DEFAULT_CONFIG.port;
   merged.boundSideChat = String(merged.boundSideChat ?? DEFAULT_CONFIG.boundSideChat).trim() || DEFAULT_CONFIG.boundSideChat;
   merged.strictSideChat = Boolean(merged.strictSideChat);
+  merged.boundThreadPaths = normalizeBoundThreadPaths(merged.boundThreadPaths);
 
   merged.forward.maxRounds = Math.max(1, Math.min(50, Number(merged.forward.maxRounds) || DEFAULT_CONFIG.forward.maxRounds));
   merged.forward.perTurnTimeoutMs = Math.max(1000, Number(merged.forward.perTurnTimeoutMs) || DEFAULT_CONFIG.forward.perTurnTimeoutMs);

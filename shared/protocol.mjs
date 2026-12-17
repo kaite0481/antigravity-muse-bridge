@@ -35,6 +35,7 @@ export const WS_TYPES = Object.freeze({
   EXT_TASK_COMPLETE: 'ext.task_complete',
   EXT_REVERSE_TRIGGER: 'ext.reverse_trigger',
   EXT_SELECTORS_CALIBRATED: 'ext.selectors_calibrated',
+  EXT_BOUND_THREAD_LEARNED: 'ext.bound_thread_learned',
   // Daemon -> Extension
   DAEMON_WELCOME: 'daemon.welcome',
   DAEMON_PING: 'daemon.ping',

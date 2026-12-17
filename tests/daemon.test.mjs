@@ -1621,4 +1621,42 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
       await daemon2.stop();
     }
   });
+
+  it('persists ext.bound_thread_learned to config.json and broadcasts daemon.config_update', async () => {
+    const homeDir = makeTempHome();
+    const daemon = await createBridgeServer({
+      homeDir,
+      port: 0,
+      pingIntervalMs: 0,
+      executor: createFakeExecutor(async () => ({ ok: true, status: 'completed', output: 'ok' })),
+    });
+    await daemon.start();
+    const authHeaders = { Authorization: `Bearer ${daemon.token}` };
+    const ext = await connectMockExtension(daemon.port, daemon.token);
+
+    try {
+      await ext.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+
+      const targetPath = '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86';
+      ext.send(WS_TYPES.EXT_BOUND_THREAD_LEARNED, {
+        boundSideChat: 'AGY-Bridge',
+        threadPath: `${targetPath}/`,
+      });
+
+      const cfgUpdate = await ext.waitFor(
+        (m) => m.type === WS_TYPES.DAEMON_CONFIG_UPDATE && m.payload?.config?.boundThreadPaths?.['agy-bridge'] === targetPath
+      );
+      assert.equal(cfgUpdate.payload.config.boundThreadPaths['agy-bridge'], targetPath);
+
+      const cfgRes = await httpReq(daemon.url, 'GET', '/api/v1/config', { headers: authHeaders });
+      assert.equal(cfgRes.status, 200);
+      assert.equal(cfgRes.json.boundThreadPaths['agy-bridge'], targetPath);
+
+      const diskCfg = JSON.parse(fs.readFileSync(path.join(homeDir, 'config.json'), 'utf8'));
+      assert.equal(diskCfg.boundThreadPaths['agy-bridge'], targetPath);
+    } finally {
+      await ext.close();
+      await daemon.stop();
+    }
+  });
 });

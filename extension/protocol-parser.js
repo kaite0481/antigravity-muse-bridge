@@ -523,12 +523,16 @@
         }
         const blocks = extractAgyCmdBlocks(text);
         if (blocks.length === 0) {
-          if (!isBusy || !isLastAssistant) {
+          // Never mark the trailing assistant message as seen while it might still be streaming
+          // (live muse.ai can stream tokens with busy=false); finalize seen only once another message follows.
+          if (!isLastAssistant) {
             echoGuard.markSeen(msg);
           }
           continue;
         }
-        echoGuard.markSeen(msg);
+        if (!isLastAssistant || !isRealDomId(msg.id)) {
+          echoGuard.markSeen(msg);
+        }
         if (!allowMuseDelegated) continue;
 
         // #58: Suppress redundant assistant agy-cmd blocks replying directly to a user /agy command
@@ -546,6 +550,9 @@
           prevRealMsg.role === 'user' &&
           parseSlashCommand(prevRealMsg.content || prevRealMsg.text || '', slashPrefix)
         ) {
+          if (!isLastAssistant) {
+            echoGuard.markSeen(msg);
+          }
           continue;
         }
 

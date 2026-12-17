@@ -1,8 +1,8 @@
 ﻿<#
 .SYNOPSIS
-零 AI 傻瓜全自动安装器 — Antigravity <-> Muse Bridge v2.0（Windows）。
+零 AI 傻瓜全自动安装器 — Antigravity <-> Muse Bridge v2.1（Windows）。
 自动检测/安装 Node.js >= 22 LTS、补齐依赖、安装 Antigravity 原生插件、配置开机静默自启、
-独立启动后台守护进程、自动复制本机 Token 到剪贴板，并可一键打开 Edge 扩展页与 Muse。
+独立启动后台守护进程、写入免粘贴 Token 自动配对文件、复制扩展路径进剪贴板，并自动打开 Edge。
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-new-pc.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-new-pc.ps1 -RunTests
@@ -14,6 +14,7 @@ param(
     [switch]$SkipTest,
     [switch]$SkipAutostart,
     [switch]$AutoInstallNode,
+    [switch]$NoAutoInstallNode,
     [switch]$NonInteractive,
     [switch]$NoBrowser
 )
@@ -80,7 +81,7 @@ function Copy-TextToClipboard([string]$Text) {
 
 Write-Host ''
 Write-Host '====================================================================' -ForegroundColor Cyan
-Write-Host '   Antigravity <-> Muse Bridge v2.0  一键傻瓜安装器（无需 AI）' -ForegroundColor Cyan
+Write-Host '   Antigravity <-> Muse Bridge v2.1  傻瓜式全自动一键安装器' -ForegroundColor Cyan
 Write-Host '====================================================================' -ForegroundColor Cyan
 Write-Host "项目目录 : $RootDir"
 Write-Host "数据目录 : $BridgeHome"
@@ -101,20 +102,10 @@ if (-not $NodeExe -or $Major -lt 22) {
     Write-Host "  [提示] $reason（Desktop Relay 需要 Node.js 22+ 内置 WebSocket）。" -ForegroundColor Yellow
 
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-    $shouldInstall = $false
-    if ($winget) {
-        if ($AutoInstallNode) {
-            $shouldInstall = $true
-        } elseif (-not $NonInteractive) {
-            $ans = Read-Host '  是否立即通过 winget 自动安装/升级 Node.js LTS？(Y/n，默认 Y)'
-            if ([string]::IsNullOrWhiteSpace($ans) -or $ans -match '^(y|yes)$') {
-                $shouldInstall = $true
-            }
-        }
-    }
+    $shouldInstall = [bool]($winget -and (-not $NoAutoInstallNode))
 
     if ($shouldInstall) {
-        Write-Host '  正在通过 winget 安装 OpenJS.NodeJS.LTS，请稍候...' -ForegroundColor Cyan
+        Write-Host '  正在通过 winget 自动安装 OpenJS.NodeJS.LTS，请稍候...' -ForegroundColor Cyan
         & winget.exe install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
         Refresh-SessionPath
         $NodeExe = Find-NodeExe
@@ -125,7 +116,8 @@ if (-not $NodeExe -or $Major -lt 22) {
     }
 
     if (-not $NodeExe -or $Major -lt 22) {
-        throw "需要 Node.js >= 22 LTS 才能继续部署。请访问 https://nodejs.org/ 安装最新 LTS 版后重新双击本脚本。"
+        $hint = if (-not $winget) { '未检测到 winget，请访问 https://nodejs.org/ 安装最新 LTS 版后重新双击本脚本。' } else { '已跳过自动安装，请访问 https://nodejs.org/ 安装最新 LTS 版或去掉 -NoAutoInstallNode 后重试。' }
+        throw "需要 Node.js >= 22 LTS 才能继续部署。$hint"
     }
 }
 Write-Host "  [OK] Node.js $NodeVer ($NodeExe)" -ForegroundColor Green
@@ -176,13 +168,19 @@ foreach ($f in $DistFiles) {
     Write-Host "  [OK] $(Split-Path -Leaf $f) ($kb KiB)" -ForegroundColor Green
 }
 
-# [4/5] 安装 Antigravity v2.0 插件（自动动态绑定本机路径与严格校验）
-Write-Host '[4/5] 安装 Antigravity v2.0 原生插件（MCP Apps + @muse 子代理 + Desktop Relay）...' -ForegroundColor Yellow
+# [4/5] 安装 Antigravity v2.1 插件（自动动态绑定本机路径与严格校验）
+Write-Host '[4/5] 安装 Antigravity v2.1 原生插件（MCP Apps + @muse 子代理 + Desktop Relay）...' -ForegroundColor Yellow
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install-plugin.ps1')
 if ($LASTEXITCODE -ne 0) { throw "install-plugin.ps1 执行失败 ($LASTEXITCODE)" }
 
-# [5/5] 配置开机静默自启并独立拉起后台守护进程
-Write-Host '[5/5] 启动本地桥接守护进程并配置开机自启...' -ForegroundColor Yellow
+# [5/5] 停止旧服务、配置开机静默自启并拉起新版后台守护进程
+Write-Host '[5/5] 重启新版桥接守护进程并配置开机自启...' -ForegroundColor Yellow
+$StopScript = Join-Path $PSScriptRoot 'stop-daemon.ps1'
+if (Test-Path $StopScript) {
+    Write-Host '  正在清理旧版后台进程以确保新代码立即生效...' -ForegroundColor Gray
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $StopScript | Out-Null
+    Start-Sleep -Milliseconds 400
+}
 if ($SkipAutostart) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start-daemon.ps1')
 } else {
@@ -194,7 +192,7 @@ if ($LASTEXITCODE -ne 0) { throw "守护进程启动失败 ($LASTEXITCODE)" }
 $ConfigFile = Join-Path $BridgeHome 'config.json'
 if (Test-Path $ConfigFile) {
     try {
-        $cfg = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $cfg = Get-Content $ConfigFile -Raw | ConvertFrom-Json
         if ($cfg.port) { $Port = [int]$cfg.port }
     } catch {}
 }
@@ -227,47 +225,50 @@ if ($RunTests -and -not $SkipTest) {
 }
 
 $Token = if (Test-Path $TokenFile) { (Get-Content $TokenFile -Raw).Trim() } else { '' }
-$Copied = $false
+$ExtDir = Join-Path $RootDir 'extension'
+$LocalPairPath = Join-Path $ExtDir 'local-pair.json'
 if ($Token) {
-    $Copied = Copy-TextToClipboard $Token
+    $utf8NoBomLocal = New-Object System.Text.UTF8Encoding($false)
+    $pairJson = ([ordered]@{
+        daemonUrl = "http://127.0.0.1:$Port"
+        token     = $Token
+    } | ConvertTo-Json -Compress)
+    [System.IO.File]::WriteAllText($LocalPairPath, "$pairJson`n", $utf8NoBomLocal)
+    Write-Host '  [OK] 已写入本机自动配对文件 extension\local-pair.json（加载扩展后免粘贴 Token 自动连接）' -ForegroundColor Green
 }
 
-$ExtDir = Join-Path $RootDir 'extension'
+$CopiedExtPath = Copy-TextToClipboard $ExtDir
+
 Write-Host ''
 Write-Host '====================================================================' -ForegroundColor Green
-Write-Host '  部署全部完成！只需最后 2 步鼠标操作（全程无需任何命令行）' -ForegroundColor Green
+Write-Host '  部署全部完成！只需最后 2 步鼠标操作（已免粘贴 Token）' -ForegroundColor Green
 Write-Host '====================================================================' -ForegroundColor Green
-if ($Copied) {
-    Write-Host '  [已自动复制] 本机 Bearer Token 已写入剪贴板 -> 打开扩展直接 Ctrl+V 粘贴！' -ForegroundColor Green
+if ($CopiedExtPath) {
+    Write-Host '  [已自动复制] 扩展目录路径已写入剪贴板 -> 点「加载解压缩的扩展」后直接 Ctrl+V 回车！' -ForegroundColor Green
 }
+Write-Host "  扩展目录   : $ExtDir" -ForegroundColor White
 if ($Token) {
-    Write-Host "  本机 Token : $Token" -ForegroundColor Yellow
+    Write-Host "  备用 Token : $Token" -ForegroundColor Yellow
 }
 Write-Host ''
-Write-Host '  第 1 步：加载 Edge 扩展并粘贴 Token' -ForegroundColor Cyan
-Write-Host '    1) 在 Edge 打开 edge://extensions -> 右上角开启「开发人员模式」'
-Write-Host "    2) 点击「加载解压缩的扩展」-> 选择目录：$ExtDir" -ForegroundColor White
-Write-Host '    3) 点击右上角 Muse Bridge 图标 -> 在 Token 框直接 Ctrl+V 粘贴 -> 点击「保存并连接」'
+Write-Host '  第 1 步：1 秒加载 Edge 扩展（免填 Token）' -ForegroundColor Cyan
+Write-Host '    1) 在 Edge 的 edge://extensions 开启右上角「开发人员模式」'
+Write-Host '    2) 点击「加载解压缩的扩展」-> 直接 Ctrl+V 粘贴路径并回车（首次加载即自动配对，图标显示绿色 ON）' -ForegroundColor White
 Write-Host ''
-Write-Host '  第 2 步：打开 Muse 专用旁聊 AGY-Bridge' -ForegroundColor Cyan
-Write-Host '    1) 访问 https://muse.ai/ -> 左侧「旁聊」点 + 新建并命名为：AGY-Bridge'
-Write-Host '    2) 保持停留在 AGY-Bridge（建议在 edge://settings/system/managePerformance 设为永不休眠）'
-Write-Host ''
-Write-Host '  第 3 步：打开 Antigravity 桌面版体验双模型原生面板' -ForegroundColor Cyan
-Write-Host '    - 右侧面板点 + 打开「Muse 协同」，左侧栏打开「Muse 协同大盘」'
-Write-Host '    - 日常添加工作区、体检、启停服务直接双击根目录的「管理工具箱.bat」即可！'
+Write-Host '  第 2 步：进入 Muse 专用旁聊 AGY-Bridge' -ForegroundColor Cyan
+Write-Host '    1) 在 https://muse.ai/ 左侧「旁聊」点 + 新建或进入：AGY-Bridge（折叠侧栏也稳定在线）'
+Write-Host '    2) 建议在 edge://settings/system/managePerformance 将 muse.ai 设为永不休眠'
+Write-Host '    3) 日常添加工作区、体检、启停服务直接双击「管理工具箱.bat」即可！'
 Write-Host ''
 
 if (-not $NonInteractive -and -not $NoBrowser) {
-    $openAns = Read-Host '是否现在自动打开 Edge 的「扩展管理页」和「Muse 网页」？(Y/n，默认 Y)'
-    if ([string]::IsNullOrWhiteSpace($openAns) -or $openAns -match '^(y|yes)$') {
-        $edgeExe = Find-EdgeExe
-        if ($edgeExe) {
-            Start-Process -FilePath $edgeExe -ArgumentList @('edge://extensions', 'https://muse.ai/')
-            Write-Host '  [OK] 已在 Microsoft Edge 中打开 edge://extensions 与 https://muse.ai/！' -ForegroundColor Green
-        } else {
-            Start-Process 'https://muse.ai/'
-            Write-Host '  [INFO] 未定位到 msedge.exe，已用默认浏览器打开 https://muse.ai/，请手动在 Edge 打开 edge://extensions。' -ForegroundColor Yellow
-        }
+    $edgeExe = Find-EdgeExe
+    $targetUrls = @('edge://extensions', 'https://muse.ai/', "http://127.0.0.1:$Port/")
+    if ($edgeExe) {
+        Start-Process -FilePath $edgeExe -ArgumentList $targetUrls
+        Write-Host '  [OK] 已自动在 Microsoft Edge 中打开扩展页、Muse 与本地控制台！' -ForegroundColor Green
+    } else {
+        Start-Process 'https://muse.ai/'
+        Write-Host '  [INFO] 未定位到 msedge.exe，已用默认浏览器打开 https://muse.ai/，请手动在 Edge 打开 edge://extensions。' -ForegroundColor Yellow
     }
 }

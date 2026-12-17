@@ -802,5 +802,273 @@ test('Extension Support Author modal, QR asset, and PixelPetPlayground follow st
   assert.ok(sandbox.MusePixelPets.CUTE_QUOTES.length >= 6);
 });
 
+test('Collapsed sidebar sideChat detection (top_bar, href_match, bound_thread_url), Chinese date cleanup, aside busy isolation, and content.js static checks', () => {
+  // 1. Chinese & numeric date suffixes stripped cleanly
+  assert.equal(D.cleanSideChatName('AGY-Bridge12月3日'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('AGY-Bridge2026年12月3日'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('AGY-Bridge12/3'), 'AGY-Bridge');
+  assert.equal(D.cleanSideChatName('AGY-Bridge 2026-12-03'), 'AGY-Bridge');
+
+  // 2. Top-bar `← AGY-Bridge` in <span>/<div> matches when sidebar is collapsed, never matching [role="log"] text
+  const topBarDoc = makeEl('div', {}, [
+    makeEl('div', { rect: { left: 100, top: 0, width: 600, height: 48, right: 700, bottom: 48 } }, [
+      makeEl('button', { rect: { left: 110, top: 8, width: 32, height: 32, right: 142, bottom: 40 } }, ['←']),
+      makeEl('span', { rect: { left: 150, top: 12, width: 120, height: 24, right: 270, bottom: 36 } }, ['AGY-Bridge'])
+    ]),
+    makeEl('div', { attrs: { role: 'log' } }, [
+      makeEl('div', { attrs: { id: 'msg-1' } }, ['请记住 AGY-Bridge 这个名字'])
+    ])
+  ]);
+  topBarDoc.title = '聊天 — 希尔薇';
+  const topState = D.detectSideChatState(
+    topBarDoc,
+    { pathname: '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86', hash: '', search: '' },
+    { boundSideChat: 'AGY-Bridge' }
+  );
+  assert.equal(topState.sideChatMatched, true);
+  assert.equal(topState.sideChatName, 'AGY-Bridge');
+  assert.equal(topState.source, 'top_bar');
+
+  // Main chat [role="log"] mentioning AGY-Bridge must NOT falsely match when top bar only says 主聊天
+  const logMentionDoc = makeEl('div', {}, [
+    makeEl('div', { attrs: { role: 'heading' }, rect: { left: 150, top: 12, width: 120, height: 24 } }, ['主聊天']),
+    makeEl('div', { attrs: { role: 'log' } }, [
+      makeEl('div', { attrs: { id: 'msg-x' }, rect: { left: 150, top: 40, width: 300, height: 30 } }, ['AGY-Bridge'])
+    ])
+  ]);
+  logMentionDoc.title = '聊天 — 希尔薇';
+  const logMentionState = D.detectSideChatState(
+    logMentionDoc,
+    { pathname: '/', hash: '', search: '' },
+    { boundSideChat: 'AGY-Bridge' }
+  );
+  assert.equal(logMentionState.isMainChat, true);
+  assert.equal(logMentionState.sideChatMatched, false);
+
+  // 3. Hidden sidebar a[href] match with Chinese date suffix when top bar has no title
+  const hrefDoc = makeEl('div', {}, [
+    makeEl('nav', { hidden: true }, [
+      makeEl('a', { attrs: { href: '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86' }, hidden: true }, ['AGY-Bridge12月3日'])
+    ]),
+    makeEl('div', { attrs: { role: 'log' } }, [])
+  ]);
+  hrefDoc.title = '聊天 — 希尔薇';
+  const hrefState = D.detectSideChatState(
+    hrefDoc,
+    { pathname: '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86', hash: '', search: '' },
+    { boundSideChat: 'AGY-Bridge' }
+  );
+  assert.equal(hrefState.sideChatMatched, true);
+  assert.equal(hrefState.sideChatName, 'AGY-Bridge');
+  assert.equal(hrefState.source, 'href_match');
+
+  // 4. Persisted boundThreadPaths URL fallback when DOM only yields document.title
+  const fallbackDoc = makeEl('div', {}, [
+    makeEl('div', { attrs: { role: 'log' } }, [])
+  ]);
+  fallbackDoc.title = '聊天 — 希尔薇';
+  const cfgWithBoundPath = {
+    boundSideChat: 'AGY-Bridge',
+    boundThreadPaths: { 'agy-bridge': '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86' }
+  };
+  const boundMatched = D.detectSideChatState(
+    fallbackDoc,
+    { pathname: '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86', hash: '', search: '' },
+    cfgWithBoundPath
+  );
+  assert.equal(boundMatched.sideChatMatched, true);
+  assert.equal(boundMatched.sideChatName, 'AGY-Bridge');
+  assert.equal(boundMatched.source, 'bound_thread_url');
+
+  // Root `/` and unrelated `/thread/other` stay strictly unmatched
+  const rootUnmatched = D.detectSideChatState(fallbackDoc, { pathname: '/', hash: '', search: '' }, cfgWithBoundPath);
+  assert.equal(rootUnmatched.sideChatMatched, false);
+  const otherUnmatched = D.detectSideChatState(fallbackDoc, { pathname: '/thread/other-123', hash: '', search: '' }, cfgWithBoundPath);
+  assert.equal(otherUnmatched.sideChatMatched, false);
+
+  // 5. Right-sidebar <aside> status/busy cards must NOT trigger main chat busyState
+  const asideBusyDoc = makeEl('div', {}, [
+    makeEl('aside', {}, [
+      makeEl('div', { attrs: { 'aria-busy': 'true' } }, ['运行中']),
+      makeEl('div', { attrs: { role: 'status' } }, ['正在检查预定任务'])
+    ])
+  ]);
+  assert.deepEqual(D.detectBusyState(asideBusyDoc), { busy: false, toolActivity: false, reason: 'idle' });
+
+  // 6. Static checks on content.js & manifest.json
+  const contentSrc = fs.readFileSync(path.join(EXT_DIR, 'content.js'), 'utf8');
+  assert.match(contentSrc, /const\s*\{\s*list:\s*listEl\s*,\s*items\s*\}\s*=\s*D\.findMessageListAndItems/);
+  assert.doesNotMatch(contentSrc, /const\s*\{\s*container:\s*listEl\s*,\s*items\s*\}/);
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
+});
+
+test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallowed + hatch-chat-switcher-trigger detection', () => {
+  const cfg = {
+    boundSideChat: 'AGY-Bridge',
+    strictSideChat: true,
+    reverse: {
+      enabled: true,
+      allowUserSlashCommand: true,
+      allowMuseDelegated: true,
+      slashPrefix: '/agy'
+    }
+  };
+  const guard = new P.EchoGuard({ maxHashes: 500 });
+  const userMsg = {
+    id: 'e8e001d5-0be2-4220-b99c-eea34c0c3b2b',
+    role: 'user',
+    content: '现在去给反重力打个招呼'
+  };
+  guard.seedWatermark([userMsg]);
+
+  // Tick 1: streaming incomplete agy-cmd JSON while isBusy=false -> must NOT mark seen!
+  const streamTick1 = [
+    userMsg,
+    {
+      id: 'assistant-msg-stream-001',
+      role: 'assistant',
+      content: '```agy-cmd\n{\n  "action": "run",\n  "prompt": "希尔薇正在打招呼'
+    }
+  ];
+  assert.deepEqual(
+    P.detectReverseTriggers(streamTick1, {
+      echoGuard: guard,
+      config: cfg,
+      sideChatMatched: true,
+      sideChatName: 'AGY-Bridge',
+      isBusy: false
+    }),
+    []
+  );
+  assert.equal(guard.isSeen(streamTick1[1]), false, 'Incomplete streaming trailing assistant message must stay unseen');
+
+  // Tick 2: same DOM ID completes valid fenced agy-cmd block while isBusy=false -> MUST trigger!
+  const streamTick2 = [
+    userMsg,
+    {
+      id: 'assistant-msg-stream-001',
+      role: 'assistant',
+      content: '```agy-cmd\n{\n  "action": "run",\n  "prompt": "希尔薇来打个招呼！"\n}\n```'
+    }
+  ];
+  const trig2 = P.detectReverseTriggers(streamTick2, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(trig2.length, 1);
+  assert.equal(trig2[0].source, 'extension_muse');
+  assert.equal(trig2[0].prompt, '希尔薇来打个招呼！');
+
+  // Tick 3: re-evaluating same message must NOT duplicate
+  assert.deepEqual(
+    P.detectReverseTriggers(streamTick2, {
+      echoGuard: guard,
+      config: cfg,
+      sideChatMatched: true,
+      sideChatName: 'AGY-Bridge',
+      isBusy: false
+    }),
+    []
+  );
+
+  // Tick 4: second agy-cmd block appended into the SAME assistant message -> triggers ONLY the 2nd block
+  const streamTick4 = [
+    userMsg,
+    {
+      id: 'assistant-msg-stream-001',
+      role: 'assistant',
+      content:
+        '```agy-cmd\n{\n  "action": "run",\n  "prompt": "希尔薇来打个招呼！"\n}\n```\n\n' +
+        '```agy-cmd\n{\n  "action": "run",\n  "prompt": "第二条任务"\n}\n```'
+    }
+  ];
+  const trig4 = P.detectReverseTriggers(streamTick4, {
+    echoGuard: guard,
+    config: cfg,
+    sideChatMatched: true,
+    sideChatName: 'AGY-Bridge',
+    isBusy: false
+  });
+  assert.equal(trig4.length, 1);
+  assert.equal(trig4[0].prompt, '第二条任务');
+
+  // Tick 5: once a subsequent message appears, an earlier non-agy-cmd assistant bubble is finalized as seen
+  const normalAssistant = {
+    id: 'assistant-msg-plain-002',
+    role: 'assistant',
+    content: '好的，收到。'
+  };
+  const beforeFollowup = [...streamTick4, { id: 'u-plain', role: 'user', content: '谢谢' }, normalAssistant];
+  assert.deepEqual(
+    P.detectReverseTriggers(beforeFollowup, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false }),
+    []
+  );
+  assert.equal(guard.isSeen(normalAssistant), false);
+  const afterFollowup = [...beforeFollowup, { id: 'u-next', role: 'user', content: '继续' }];
+  assert.deepEqual(
+    P.detectReverseTriggers(afterFollowup, { echoGuard: guard, config: cfg, sideChatMatched: true, sideChatName: 'AGY-Bridge', isBusy: false }),
+    []
+  );
+  assert.equal(guard.isSeen(normalAssistant), true);
+
+  // Historical trailing agy-cmd present at startup watermark must NEVER replay
+  const histGuard = new P.EchoGuard({ maxHashes: 500 });
+  histGuard.seedWatermark(streamTick2);
+  assert.deepEqual(
+    P.detectReverseTriggers(streamTick2, {
+      echoGuard: histGuard,
+      config: cfg,
+      sideChatMatched: true,
+      sideChatName: 'AGY-Bridge',
+      isBusy: false
+    }),
+    []
+  );
+
+  // hatch-chat-switcher-trigger detection (strips sr-only helper label cleanly)
+  const switcherSideDoc = makeEl('div', {}, [
+    makeEl('button', { attrs: { 'data-testid': 'hatch-chat-switcher-trigger' } }, [
+      makeEl('span', {}, [makeEl('span', {}, ['AGY-Bridge'])]),
+      makeEl('span', { className: 'sr-only' }, ['打开聊天和旁聊'])
+    ])
+  ]);
+  switcherSideDoc.title = '聊天 — 希尔薇';
+  const swSide = D.detectSideChatState(switcherSideDoc, { pathname: '/thread/abc', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
+  assert.equal(swSide.sideChatName, 'AGY-Bridge');
+  assert.equal(swSide.sideChatMatched, true);
+  assert.equal(swSide.source, 'chat_switcher');
+
+  const switcherMainDoc = makeEl('div', {}, [
+    makeEl('button', { attrs: { 'data-testid': 'hatch-chat-switcher-trigger' } }, [
+      makeEl('span', {}, [makeEl('span', {}, ['主聊天'])]),
+      makeEl('span', { className: 'sr-only' }, ['打开聊天和旁聊'])
+    ])
+  ]);
+  switcherMainDoc.title = '聊天 — 希尔薇';
+  const swMain = D.detectSideChatState(switcherMainDoc, { pathname: '/', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
+  assert.equal(swMain.sideChatName, '主聊天');
+  assert.equal(swMain.isMainChat, true);
+  assert.equal(swMain.sideChatMatched, false);
+});
+
+test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore isolation', () => {
+  const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+  assert.match(gitignore, /^extension\/local-pair\.json$/m, '.gitignore must ignore extension/local-pair.json');
+
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  assert.match(bgSrc, /tryLoadLocalPairFile/);
+  assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.version, '2.1.0');
+  assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
+  assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
+});
+
 
 

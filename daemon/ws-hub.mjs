@@ -51,10 +51,12 @@ export class ExtensionWsHub extends EventEmitter {
     this.wss = new WebSocketServer({ noServer: true });
     this.socket = null;
     this.pingTimer = null;
+    this.lastExtActivityAt = 0;
     this.pendingRpc = new Map();
 
     this.desktopRelaySocket = null;
     this.desktopRelayPingTimer = null;
+    this.lastRelayActivityAt = 0;
 
     this.extensionState = this._emptyExtensionState();
     this.desktopRelayState = this._emptyDesktopRelayState();
@@ -167,6 +169,7 @@ export class ExtensionWsHub extends EventEmitter {
     }
 
     this.socket = ws;
+    this.lastExtActivityAt = Date.now();
     this.stateMachine.bumpStat('wsConnections');
     const now = new Date().toISOString();
     this.extensionState = {
@@ -200,6 +203,7 @@ export class ExtensionWsHub extends EventEmitter {
       this.logger.info('ws', 'Edge extension disconnected', { code, reason });
       this._stopPingLoop();
       this.socket = null;
+      this.lastExtActivityAt = 0;
       this.extensionState = {
         ...this.extensionState,
         connected: false,
@@ -218,8 +222,20 @@ export class ExtensionWsHub extends EventEmitter {
   _startPingLoop() {
     this._stopPingLoop();
     if (!this.pingIntervalMs || this.pingIntervalMs <= 0) return;
+    const zombieTimeoutMs = this.pingIntervalMs >= 1000 ? Math.max(60000, this.pingIntervalMs * 3) : 0;
     this.pingTimer = setInterval(() => {
       if (!this.isConnected()) return;
+      if (zombieTimeoutMs > 0 && this.lastExtActivityAt > 0 && Date.now() - this.lastExtActivityAt > zombieTimeoutMs) {
+        this.logger.warn('ws', 'Extension WS heartbeat timed out; terminating stale socket', {
+          idleMs: Date.now() - this.lastExtActivityAt,
+        });
+        try {
+          this.socket.terminate();
+        } catch {
+          // ignore
+        }
+        return;
+      }
       this.sendEnvelope(createEnvelope(WS_TYPES.DAEMON_PING, { ts: new Date().toISOString() }));
     }, this.pingIntervalMs);
     if (typeof this.pingTimer.unref === 'function') {
@@ -243,6 +259,7 @@ export class ExtensionWsHub extends EventEmitter {
   }
 
   _updateTabFields(payload = {}) {
+    const prevMatched = Boolean(this.extensionState.sideChatMatched);
     const next = { ...this.extensionState, connected: true, lastSeenAt: new Date().toISOString() };
     if (payload.extensionId !== undefined) next.extensionId = payload.extensionId;
     if (payload.tabId !== undefined) next.tabId = payload.tabId;
@@ -253,6 +270,22 @@ export class ExtensionWsHub extends EventEmitter {
     if (payload.calibrated !== undefined) next.calibrated = Boolean(payload.calibrated);
     if (payload.busy !== undefined) next.busy = Boolean(payload.busy);
     this.extensionState = next;
+
+    if (payload.sideChatMatched !== undefined && prevMatched !== next.sideChatMatched) {
+      if (next.sideChatMatched) {
+        this.logger.info('ws', 'SideChat matched', {
+          sideChatName: next.sideChatName,
+          url: next.url,
+          sideChatMatched: true,
+        });
+      } else {
+        this.logger.warn('ws', 'SideChat match lost', {
+          sideChatName: next.sideChatName,
+          url: next.url,
+          sideChatMatched: false,
+        });
+      }
+    }
   }
 
   _handleMessage(raw) {
@@ -263,6 +296,7 @@ export class ExtensionWsHub extends EventEmitter {
     }
     const { envelope } = parsed;
     const { type, payload } = envelope;
+    this.lastExtActivityAt = Date.now();
     this.extensionState.lastSeenAt = new Date().toISOString();
 
     switch (type) {
@@ -349,6 +383,30 @@ export class ExtensionWsHub extends EventEmitter {
         break;
       }
 
+      case WS_TYPES.EXT_BOUND_THREAD_LEARNED: {
+        const current = this.store.getConfig();
+        const boundName = String(payload?.boundSideChat || current.boundSideChat || '').trim();
+        const key = boundName.toLowerCase();
+        const cleanPath = String(payload?.threadPath || '').trim().replace(/\/+$/, '');
+        if (key && /^\/(?:thread|chat)\/[^/\s?#]+/i.test(cleanPath)) {
+          if (current.boundThreadPaths?.[key] !== cleanPath) {
+            this.store.updateConfig({
+              boundThreadPaths: {
+                ...(current.boundThreadPaths || {}),
+                [key]: cleanPath,
+              },
+            });
+            this.logger.info('ws', 'Learned bound sideChat thread URL', {
+              boundSideChat: boundName,
+              threadPath: cleanPath,
+            });
+            this.broadcastConfigUpdate();
+            this.emit('status_change', this.getExtensionState());
+          }
+        }
+        break;
+      }
+
       default:
         this.logger.warn('ws', `Unknown WS message type: ${type}`);
         break;
@@ -425,6 +483,7 @@ export class ExtensionWsHub extends EventEmitter {
     }
 
     this.desktopRelaySocket = ws;
+    this.lastRelayActivityAt = Date.now();
     const now = new Date().toISOString();
     this.desktopRelayState = {
       ...this._emptyDesktopRelayState(),
@@ -454,6 +513,7 @@ export class ExtensionWsHub extends EventEmitter {
       this.logger.info('ws', 'Antigravity Desktop Sidecar Relay disconnected', { code, reason });
       this._stopDesktopRelayPingLoop();
       this.desktopRelaySocket = null;
+      this.lastRelayActivityAt = 0;
       this.desktopRelayState = {
         ...this.desktopRelayState,
         connected: false,
@@ -470,8 +530,20 @@ export class ExtensionWsHub extends EventEmitter {
   _startDesktopRelayPingLoop() {
     this._stopDesktopRelayPingLoop();
     if (!this.pingIntervalMs || this.pingIntervalMs <= 0) return;
+    const zombieTimeoutMs = this.pingIntervalMs >= 1000 ? Math.max(60000, this.pingIntervalMs * 3) : 0;
     this.desktopRelayPingTimer = setInterval(() => {
       if (!this.isDesktopRelayConnected()) return;
+      if (zombieTimeoutMs > 0 && this.lastRelayActivityAt > 0 && Date.now() - this.lastRelayActivityAt > zombieTimeoutMs) {
+        this.logger.warn('ws', 'Desktop Sidecar Relay heartbeat timed out; terminating stale socket', {
+          idleMs: Date.now() - this.lastRelayActivityAt,
+        });
+        try {
+          this.desktopRelaySocket.terminate();
+        } catch {
+          // ignore
+        }
+        return;
+      }
       this.sendDesktopRelayEnvelope(createEnvelope(WS_TYPES.DAEMON_PING, {}));
     }, this.pingIntervalMs);
     if (typeof this.desktopRelayPingTimer.unref === 'function') {
@@ -494,6 +566,7 @@ export class ExtensionWsHub extends EventEmitter {
     }
     const { envelope } = parsed;
     const { type, payload } = envelope;
+    this.lastRelayActivityAt = Date.now();
     this.desktopRelayState.lastSeenAt = new Date().toISOString();
 
     switch (type) {

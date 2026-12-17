@@ -1179,7 +1179,7 @@ test('HybridExecutor routes between Desktop Relay and CLI fallback according to 
   assert.equal(cliCalls.length, 2);
 });
 
-test('Antigravity plugin source (and installed copy if present) are valid v2.0', () => {
+test('Antigravity plugin source (and installed copy if present) are valid v2.1', () => {
   const dirsToCheck = [PLUGIN_SRC_DIR];
   if (fs.existsSync(PLUGIN_INSTALLED_DIR)) {
     dirsToCheck.push(PLUGIN_INSTALLED_DIR);
@@ -1209,7 +1209,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.0',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, '2.0.0');
+    assert.equal(manifest.version, '2.1.0');
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);
     assert.ok(Array.isArray(manifest.suggestedPrompts));
@@ -1272,4 +1272,18 @@ test('Windows .bat launchers are pure ASCII+CRLF and Chinese PS1 scripts carry U
       `missing UTF-8 BOM in ${rel} (required for Windows PowerShell 5.1 CJK output)`,
     );
   }
+
+  // Online 1-line installer (irm ... | iex) MUST be pure ASCII + CRLF without BOM so PowerShell 5.1 iex never chokes on U+FEFF
+  const webInstallerPath = path.join(PROJECT_ROOT, 'scripts/web-install.ps1');
+  assert.equal(fs.existsSync(webInstallerPath), true, 'missing scripts/web-install.ps1');
+  const webBuf = fs.readFileSync(webInstallerPath);
+  assert.equal(
+    webBuf[0] === 0xef && webBuf[1] === 0xbb && webBuf[2] === 0xbf,
+    false,
+    'scripts/web-install.ps1 must NOT carry UTF-8 BOM (breaks irm | iex in PowerShell 5.1)',
+  );
+  for (let i = 0; i < webBuf.length; i += 1) {
+    assert.ok(webBuf[i] < 128, `non-ASCII byte 0x${webBuf[i].toString(16)} in scripts/web-install.ps1 at offset ${i}`);
+  }
+  assert.equal(/(?<!\r)\n/.test(webBuf.toString('ascii')), false, 'bare LF found in scripts/web-install.ps1');
 });

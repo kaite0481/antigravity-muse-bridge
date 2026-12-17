@@ -1,4 +1,4 @@
-# Antigravity ↔ Muse 双向自动交互系统 v2.0 — 源码与成品清单
+# Antigravity ↔ Muse 双向自动交互系统 v2.1 — 源码与成品清单
 
 本归档包含**全部原始源代码**、**开箱即用的预构建成品**、**自动化测试套件**与**新电脑傻瓜式部署说明书**，不含任何个人账号密码、2FA 密钥、Token 或运行日志。
 
@@ -8,7 +8,8 @@
 
 | 文件 / 目录 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `一键部署到新电脑.bat` | **零 AI 安装器** | 双击全自动检测/安装 Node 22、装依赖与插件、配开机自启、启服务、自动复制 Token 到剪贴板并一键打开 Edge |
+| `一键部署到新电脑.bat` | **零粘贴安装器** | 双击全自动装 Node 22、插件、自启、生成免密配对 `local-pair.json`、复制扩展路径到剪贴板并开 Edge |
+| `scripts\web-install.ps1` | **1 行在线安装** | 复制 `irm .../web-install.ps1 \| iex` 自动拉取最新便携包并完成全量部署 |
 | `管理工具箱.bat` | **一站式菜单** | 双击打开 1~9 中文傻瓜交互菜单（复制 Token、体检、启停服务、弹窗添加工作区目录、登录 `agy.exe`、卸载自启与跑单测） |
 | `启动桥接服务.bat` | **成品脚本** | 独立于 Antigravity 启动后台桥接服务（重启 Antigravity 不断连） |
 | `停止桥接服务.bat` | **成品脚本** | 干净停止本地桥接守护进程 |
@@ -61,12 +62,12 @@
 
 ### 4. Edge MV3 浏览器扩展源码
 - `extension/manifest.json`：最小权限清单（仅 `https://muse.ai/*` 与 `http://127.0.0.1:18790/*`，零 Cookie/凭据权限）
-- `extension/background.js`：Service Worker 持久化 WS 连接、`chrome.alarms` 断线重连与标签页防休眠（`autoDiscardable: false`）
-- `extension/content.js`、`dom-engine.js`、`protocol-parser.js`：3 级自适应 Muse DOM 引擎（实测适配 Muse UUID 角色识别、`"你："` 前缀剥离、代码块独立语言头折叠、快捷回复分离、点选校准浮窗）+ DOM-ID 优先去重 + 4 层防回声
+- `extension/background.js`：Service Worker 持久化 WS 连接、免粘贴 `local-pair.json` 自动配对、120s TTL 待发队列、30s alarm 巡检、60s 僵尸连接自愈与图标状态角标（`ON`/`!`/`OFF`/`STOP`）
+- `extension/content.js`、`dom-engine.js`、`protocol-parser.js`：6 层旁聊检测（含 `[data-testid="hatch-chat-switcher-trigger"]`、折叠侧栏 `a[href]` 与持久化 `boundThreadPaths`）、流式 `agy-cmd` 稳态捕获、中文日期清理、`<aside>` 忙态隔离、20s 心跳保活与失败触发器自动回滚重试
 - `extension/popup.html`、`popup.css`、`popup.js`、`pixel-pets.js`、`icons/*.png`（含 `icons/support-wechat-qr.png`）：暗色中文扩展弹窗与「支持作者 · 像素萌宠乐园」互动弹层
 - `assets/`：高清 `logo.png`、脱敏界面预览图（`extension-popup.png`、`support-pets.png`）与微信收款码 `support-wechat-qr.png`
 
 ### 5. 备用本地 Web 控制台 & 运维脚本 & 自动化测试
 - `dashboard/index.html`、`app.js`、`styles.css`：轻量级备用浏览器控制台（`http://127.0.0.1:18790/`）
-- `scripts/deploy-new-pc.ps1`、`toolbox.ps1`、`install-plugin.ps1`、`install-autostart.ps1`、`uninstall-autostart.ps1`、`start-daemon.ps1`、`stop-daemon.ps1`、`doctor.ps1`、`login-agy.ps1`、`launch-daemon-hidden.vbs`、`muse-ctl.mjs`
+- `scripts/web-install.ps1`、`deploy-new-pc.ps1`、`toolbox.ps1`、`install-plugin.ps1`、`install-autostart.ps1`、`uninstall-autostart.ps1`、`start-daemon.ps1`、`stop-daemon.ps1`、`doctor.ps1`、`login-agy.ps1`、`launch-daemon-hidden.vbs`、`muse-ctl.mjs`
 - `tests/daemon.test.mjs`、`tests/agy-integration.test.mjs`、`tests/extension-logic.test.mjs`（全量自动化单测与回归测试，附带 `.github/workflows/ci.yml` Windows CI）

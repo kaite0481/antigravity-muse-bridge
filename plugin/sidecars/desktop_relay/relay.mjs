@@ -371,7 +371,7 @@ async function handleDesktopDispatch(ws, msg) {
       const elapsed = Date.now() - runStartedAt;
       const readyToFinish =
         runState === 'RUN_STATE_IDLE' &&
-        (sawRunning || transcript.replyText.length > 0 || elapsed >= 4000);
+        (sawRunning || transcript.replyText.length > 0 || elapsed >= 15000);
 
       if (readyToFinish) {
         // One brief settle read to ensure transcript flush has landed
@@ -489,6 +489,15 @@ function startRelayLoop() {
 
   let backoffMs = 1500;
   let reconnectTimer = null;
+  let heartbeatCheckTimer = null;
+  let lastServerActivityAt = 0;
+
+  const stopHeartbeatCheck = () => {
+    if (heartbeatCheckTimer) {
+      clearInterval(heartbeatCheckTimer);
+      heartbeatCheckTimer = null;
+    }
+  };
 
   const connect = () => {
     const token = readBridgeToken();
@@ -510,6 +519,7 @@ function startRelayLoop() {
 
     ws.addEventListener('open', () => {
       backoffMs = 1500;
+      lastServerActivityAt = Date.now();
       log('INFO', `Connected to Muse Bridge Daemon (${BRIDGE_WS_BASE})`);
       sendEnvelope(ws, 'relay.hello', {
         version: RELAY_VERSION,
@@ -518,9 +528,23 @@ function startRelayLoop() {
         projectId: DEFAULT_PROJECT_ID,
         hasAgentApi: Boolean(AGENTAPI_EXE && fs.existsSync(AGENTAPI_EXE)),
       });
+
+      stopHeartbeatCheck();
+      heartbeatCheckTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN && lastServerActivityAt > 0 && Date.now() - lastServerActivityAt > 65000) {
+          log('WARN', `Daemon heartbeat timed out (${Date.now() - lastServerActivityAt}ms idle); closing stale socket to reconnect`);
+          stopHeartbeatCheck();
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        }
+      }, 20000);
     });
 
     ws.addEventListener('message', (event) => {
+      lastServerActivityAt = Date.now();
       let msg;
       try {
         msg = JSON.parse(String(event.data || ''));
@@ -551,6 +575,8 @@ function startRelayLoop() {
     });
 
     ws.addEventListener('close', (evt) => {
+      stopHeartbeatCheck();
+      lastServerActivityAt = 0;
       log('WARN', `WS closed (code=${evt.code}); reconnecting in ${backoffMs}ms`);
       scheduleReconnect();
     });

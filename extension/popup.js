@@ -11,6 +11,7 @@ const els = {
   btnInspect: document.getElementById('btn-inspect'),
   btnDashboard: document.getElementById('btn-dashboard'),
   btnFocusMuse: document.getElementById('btn-focus-muse'),
+  btnBindThread: document.getElementById('btn-bind-thread'),
   inputDaemonUrl: document.getElementById('input-daemon-url'),
   inputToken: document.getElementById('input-token'),
   btnToggleToken: document.getElementById('btn-toggle-token'),
@@ -109,13 +110,16 @@ function renderState(s) {
     if (tab.sideChatMatched) {
       els.valSidechat.className = 'value val-ok';
       els.valSidechat.textContent = `✔ ${tab.sideChatName || boundName}`;
+      els.valSidechat.title = `已匹配旁聊「${tab.sideChatName || boundName}」`;
     } else {
       els.valSidechat.className = 'value val-warn';
       els.valSidechat.textContent = `⚠ ${tab.sideChatName || '主聊天'}`;
+      els.valSidechat.title = `当前会话「${tab.sideChatName || '未知'}」未匹配目标旁聊「${boundName}」；若已在旁聊中可点击「绑定当前页为旁聊」`;
     }
   } else {
     els.valSidechat.className = 'value';
     els.valSidechat.textContent = `目标: ${boundName}`;
+    els.valSidechat.title = '';
   }
 
   if (tab.calibrated || (s.selectors?.input && s.selectors?.messageList)) {
@@ -261,6 +265,22 @@ els.btnDashboard.addEventListener('click', async () => {
 els.btnFocusMuse.addEventListener('click', async () => {
   await sendBg({ type: 'popup.focus_muse_tab' });
 });
+
+if (els.btnBindThread) {
+  els.btnBindThread.addEventListener('click', async () => {
+    showOutput('正在绑定当前 Muse 页面 URL 为专用旁聊…');
+    const res = await sendBg({ type: 'popup.bind_current_thread' });
+    if (res.ok) {
+      showOutput(
+        `已绑定旁聊「${res.boundSideChat}」-> ${res.threadPath}${res.syncedToDaemon ? '\n已同步并持久化到本地 Daemon！' : '\n已保存在本地扩展（Daemon 上线后自动同步）。'}`,
+        'ok'
+      );
+      refresh();
+    } else {
+      showOutput(res.error || '绑定当前旁聊失败', 'err');
+    }
+  });
+}
 
 // ===== 支持作者 · 像素萌宠互动弹层 =====
 function ensurePetPlayground() {

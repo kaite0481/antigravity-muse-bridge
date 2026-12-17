@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Antigravity <-> Muse Bridge v2.0 一站式傻瓜中文管理工具箱（无需命令行、无需 AI）。
+Antigravity <-> Muse Bridge v2.1 一站式傻瓜中文管理工具箱（无需命令行、无需 AI）。
 提供数字键 1~9 交互菜单，覆盖一键部署、复制 Token 并开 Edge、环境体检、启停服务、
 图形化添加工作区白名单、登录授权 agy.exe、打开 Dashboard、卸载自启与跑全量测试。
 .EXAMPLE
@@ -202,7 +202,7 @@ while ($true) {
     $pluginReady = Test-Path $PluginManifest
 
     Write-Host '====================================================================' -ForegroundColor Cyan
-    Write-Host '      Antigravity <-> Muse Bridge v2.0  一站式管理工具箱' -ForegroundColor Cyan
+    Write-Host '      Antigravity <-> Muse Bridge v2.1  一站式管理工具箱' -ForegroundColor Cyan
     Write-Host '====================================================================' -ForegroundColor Cyan
     Write-Host -NoNewline '  后台服务 : '
     if ($online) {
@@ -218,8 +218,8 @@ while ($true) {
     }
     Write-Host "  扩展目录 : $ExtDir" -ForegroundColor Gray
     Write-Host '--------------------------------------------------------------------' -ForegroundColor DarkGray
-    Write-Host '  [1] 一键部署 / 修复环境（自动装 Node 22、插件、自启并复制 Token）'
-    Write-Host '  [2] 复制本机 Token 并打开 Edge 扩展页 / Muse'
+    Write-Host '  [1] 一键部署 / 修复环境（自动装 Node 22、插件、自启与免密配对）'
+    Write-Host '  [2] 刷新免密配对、复制扩展路径并打开 Edge'
     Write-Host '  [3] 环境体检（运行 doctor 查看 10 项全链路状态）'
     Write-Host '  [4] 启动 / 重启后台服务'
     Write-Host '  [5] 停止后台服务'
@@ -243,15 +243,24 @@ while ($true) {
         }
         '2' {
             Write-Host ''
+            $portNow = Get-BridgePort
             if (Test-Path $TokenFile) {
                 $tok = (Get-Content $TokenFile -Raw).Trim()
-                $okCopy = Copy-TextToClipboard $tok
-                if ($okCopy) {
-                    Write-Host '[OK] 本机 Bearer Token 已复制到剪贴板，打开扩展直接 Ctrl+V 即可！' -ForegroundColor Green
-                }
-                Write-Host "本机 Token : $tok" -ForegroundColor Yellow
+                $localPairPath = Join-Path $ExtDir 'local-pair.json'
+                $utf8NoBomLocal = New-Object System.Text.UTF8Encoding($false)
+                $pairJson = ([ordered]@{
+                    daemonUrl = "http://127.0.0.1:$portNow"
+                    token     = $tok
+                } | ConvertTo-Json -Compress)
+                [System.IO.File]::WriteAllText($localPairPath, "$pairJson`n", $utf8NoBomLocal)
+                Write-Host '[OK] 已刷新免粘贴配对文件 extension\local-pair.json！' -ForegroundColor Green
+                Write-Host "备用 Token : $tok" -ForegroundColor Yellow
             } else {
                 Write-Host '[提示] 尚未生成 Token，请先执行 [1] 一键部署 或 [4] 启动后台服务。' -ForegroundColor Yellow
+            }
+            $okCopyDir = Copy-TextToClipboard $ExtDir
+            if ($okCopyDir) {
+                Write-Host '[OK] 扩展目录路径已复制到剪贴板，点「加载解压缩的扩展」后直接 Ctrl+V 回车即可！' -ForegroundColor Green
             }
             Write-Host "扩展文件夹 : $ExtDir" -ForegroundColor Cyan
             $edgeExe = Find-EdgeExe
@@ -322,7 +331,7 @@ while ($true) {
             Write-Host '=== 维护与开发工具 ===' -ForegroundColor Cyan
             Write-Host '  [a] 卸载 Windows 开机自启（保留配置，仅取消开机自启）'
             Write-Host '  [b] 运行全量自动化单元测试 (npm.cmd test)'
-            Write-Host '  [c] 仅重新安装/刷新 Antigravity v2.0 插件'
+            Write-Host '  [c] 仅重新安装/刷新 Antigravity v2.1 插件'
             Write-Host '  [0] 返回主菜单'
             $sub = (Read-Host '请选择 [a/b/c/0]').Trim().ToLowerInvariant()
             if ($sub -eq 'a') {

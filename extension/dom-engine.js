@@ -27,7 +27,8 @@
   const USER_SPEAKER_PREFIX_RE = /^(?:你|You)\s*[：:]/i;
   const ASSISTANT_SPEAKER_PREFIX_RE = /^(?:希尔薇|Assistant)\s*[：:]/i;
   const SR_ONLY_CLASS_RE = /(?:^|\s)(?:sr-only|visually-hidden|screen-reader-only)(?:\s|$)/i;
-  const RELATIVE_TIME_SUFFIX_RE = /(?:\s*(?:\d+\s*(?:ms|s|m|h|d|w|秒前?|分钟前?|分|小时前?|时|天前?|周前?)|刚刚|刚才|昨天|前天|今天|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}:\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}))+$/i;
+  const RELATIVE_TIME_SUFFIX_RE = /(?:\s*(?:\d+\s*(?:ms|s|m|h|d|w|秒前?|分钟前?|分|小时前?|时|天前?|周前?)|(?:\d{4}年)?\d{1,2}月\d{1,2}日?|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}|刚刚|刚才|昨天|前天|今天|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}:\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}))+$/i;
+  const THREAD_PATH_RE = /^\/(?:thread|chat)\/[^/\s?#]+$/i;
 
   function cleanSideChatName(raw) {
     const normalized = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -451,6 +452,21 @@
     return segments.join(' > ');
   }
 
+  function isInsideSidebarRegion(el) {
+    let curr = el;
+    let depth = 0;
+    while (curr && curr.nodeType === 1 && depth < 14) {
+      const tag = (curr.tagName || '').toUpperCase();
+      const role = safeAttr(curr, 'role').toLowerCase();
+      if (tag === 'NAV' || tag === 'ASIDE' || role === 'navigation' || role === 'complementary') {
+        return true;
+      }
+      curr = curr.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
   function isInsideExcludedRegion(el) {
     let curr = el;
     let depth = 0;
@@ -747,21 +763,107 @@
     return { list, items };
   }
 
+  function normalizePathname(loc) {
+    if (!loc || !loc.pathname) return '';
+    return String(loc.pathname).trim().replace(/\/+$/, '');
+  }
+
+  function extractThreadPathFromHref(href) {
+    if (!href || typeof href !== 'string') return '';
+    const raw = href.trim();
+    if (!raw || raw.startsWith('#') || /^javascript:/i.test(raw)) return '';
+    try {
+      const u = new URL(raw, 'https://muse.ai');
+      if (u.origin !== 'https://muse.ai') return '';
+      const p = u.pathname.replace(/\/+$/, '');
+      return THREAD_PATH_RE.test(p) ? p : '';
+    } catch {
+      const p = raw.split(/[?#]/)[0].replace(/\/+$/, '');
+      return THREAD_PATH_RE.test(p) ? p : '';
+    }
+  }
+
+  function getTextExcludingSrOnly(el) {
+    if (!el) return '';
+    if (el.nodeType === 3) return el.textContent || '';
+    if (el.nodeType !== 1) return '';
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') {
+      return '';
+    }
+    if (SR_ONLY_CLASS_RE.test(getClassString(el))) {
+      return '';
+    }
+    const children = Array.from(el.childNodes || []);
+    return children.map(getTextExcludingSrOnly).join(' ');
+  }
+
+  function findTopBarCandidates(doc) {
+    if (!doc) return [];
+    const raw = safeQueryAll(
+      doc,
+      'header h1, header h2, header h3, header h4, header span, header p, header div, header button, header a, h1, h2, h3, h4, span, p, div, button, a'
+    );
+    const seen = new Set();
+    const out = [];
+    for (const el of raw) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      if (!isVisibleElement(el)) continue;
+      if (isInsideExcludedRegion(el)) continue;
+      const elId = safeAttr(el, 'id');
+      if (elId && elId.startsWith('agy-muse-')) continue;
+      if (safeQuery(el, '[role="log"], textarea, input, nav, aside')) continue;
+
+      if (typeof el.getBoundingClientRect === 'function') {
+        const r = el.getBoundingClientRect();
+        if (r && r.height > 0 && (r.top < -4 || r.top > 115 || r.height > 64)) {
+          continue;
+        }
+      }
+
+      const rawText = String(el.textContent || '').trim();
+      if (!rawText || rawText.includes('\n') || rawText.includes('\r')) continue;
+      const cleaned = cleanSideChatName(rawText);
+      if (!cleaned || cleaned.length > 80) continue;
+      if (/预定任务|今天|昨天|heartbeat/i.test(cleaned)) continue;
+
+      out.push({ el, text: cleaned });
+    }
+    return out;
+  }
+
   function detectSideChatState(doc, loc, config = {}, customSelectors = {}) {
     const boundName = (config.boundSideChat || 'AGY-Bridge').trim();
+    const lowerBound = boundName.toLowerCase();
+    const pathname = normalizePathname(loc);
+    const threadPath = THREAD_PATH_RE.test(pathname) ? pathname : '';
     let sideChatName = '';
     let source = 'none';
 
+    // Layer 1: Explicit user-calibrated selector
     if (customSelectors.sideChatTitle && doc) {
       const el = safeQuery(doc, customSelectors.sideChatTitle);
       if (el && (el.textContent || '').trim()) {
-        sideChatName = (el.textContent || '').trim();
+        sideChatName = cleanSideChatName(el.textContent || '');
         source = 'custom_selector';
       }
     }
 
+    // Layer 1.5: Muse top-bar chat switcher trigger (accurate even when sidebar is collapsed)
     if (!sideChatName && doc) {
-      // Look for active sidebar item (`aria-current="page"`, `[aria-selected="true"]`, `[data-active="true"]`)
+      const switcherEl = safeQuery(doc, '[data-testid="hatch-chat-switcher-trigger"]');
+      if (switcherEl && isVisibleElement(switcherEl)) {
+        const text = cleanSideChatName(getTextExcludingSrOnly(switcherEl));
+        if (text && text.length <= 80) {
+          sideChatName = text;
+          source = 'chat_switcher';
+        }
+      }
+    }
+
+    // Layer 2: Visible active sidebar item
+    if (!sideChatName && doc) {
       const activeNav = safeQueryAll(
         doc,
         '[aria-current="page"], [aria-selected="true"], [data-active="true"], [data-state="active"]'
@@ -770,8 +872,7 @@
       for (const el of activeNav) {
         const text = cleanSideChatName(el.textContent || '');
         if (!text || text.length > 80) continue;
-        // Ignore top-level right-sidebar tabs
-        if (MAIN_CHAT_LABEL_RE.test(text) || text.toLowerCase().includes(boundName.toLowerCase())) {
+        if (MAIN_CHAT_LABEL_RE.test(text) || (lowerBound && text.toLowerCase().includes(lowerBound))) {
           sideChatName = text;
           source = 'active_nav';
           break;
@@ -783,9 +884,28 @@
       }
     }
 
+    // Layer 3: Collapsed/hidden sidebar link matching current /thread/... URL path
+    if ((!sideChatName || (lowerBound && !sideChatName.toLowerCase().includes(lowerBound))) && doc && threadPath) {
+      const lowerThreadPath = threadPath.toLowerCase();
+      const links = safeQueryAll(doc, 'a');
+      for (const a of links) {
+        const hrefPath = extractThreadPathFromHref(safeAttr(a, 'href'));
+        if (!hrefPath || hrefPath.toLowerCase() !== lowerThreadPath) continue;
+        const text = cleanSideChatName(a.textContent || '');
+        if (!text || text.length > 80) continue;
+        if (!sideChatName || (lowerBound && text.toLowerCase().includes(lowerBound))) {
+          sideChatName = text;
+          source = 'href_match';
+          if (!lowerBound || text.toLowerCase().includes(lowerBound)) break;
+        }
+      }
+    }
+
+    // Layer 4a: Visible main-area headings
     if (!sideChatName && doc) {
-      // Check visible headers / h1 / h2
-      const headers = safeQueryAll(doc, 'header h1, header h2, [role="heading"]').filter(isVisibleElement);
+      const headers = safeQueryAll(doc, 'header h1, header h2, [role="heading"]').filter(
+        (h) => isVisibleElement(h) && !isInsideExcludedRegion(h)
+      );
       for (const h of headers) {
         const text = cleanSideChatName(h.textContent || '');
         if (text && text.length <= 80 && !/预定任务|今天|昨天|heartbeat/i.test(text)) {
@@ -796,6 +916,29 @@
       }
     }
 
+    // Layer 4b: Top-bar scan (covers collapsed sidebar where `← [icon] AGY-Bridge` sits in non-heading nodes)
+    if (
+      doc &&
+      source !== 'custom_selector' &&
+      !MAIN_CHAT_LABEL_RE.test(sideChatName) &&
+      (!sideChatName || (lowerBound && !sideChatName.toLowerCase().includes(lowerBound)))
+    ) {
+      const topCandidates = findTopBarCandidates(doc);
+      if (lowerBound) {
+        const matching = topCandidates.filter((c) => c.text.toLowerCase().includes(lowerBound));
+        if (matching.length > 0) {
+          matching.sort((a, b) => {
+            const lenDiff = a.text.length - b.text.length;
+            if (lenDiff !== 0) return lenDiff;
+            return (a.el.children?.length || 0) - (b.el.children?.length || 0);
+          });
+          sideChatName = matching[0].text;
+          source = 'top_bar';
+        }
+      }
+    }
+
+    // Layer 5: Fallback to document.title
     if (!sideChatName && doc && doc.title) {
       sideChatName = cleanSideChatName(doc.title);
       source = 'document_title';
@@ -805,7 +948,6 @@
 
     const isMainChat = MAIN_CHAT_LABEL_RE.test(sideChatName);
     const urlText = loc ? `${loc.pathname || ''} ${loc.hash || ''} ${loc.search || ''}` : '';
-    const lowerBound = boundName.toLowerCase();
 
     let sideChatMatched = false;
     if (!boundName) {
@@ -822,9 +964,30 @@
       }
     }
 
+    // Layer 6: Persisted boundThreadPaths URL fallback when DOM title/header gives no thread name
+    const boundPaths = config.boundThreadPaths && typeof config.boundThreadPaths === 'object'
+      ? config.boundThreadPaths
+      : {};
+    const rememberedPath = lowerBound && typeof boundPaths[lowerBound] === 'string'
+      ? boundPaths[lowerBound].trim().replace(/\/+$/, '')
+      : '';
+    if (
+      !sideChatMatched &&
+      !isMainChat &&
+      rememberedPath &&
+      threadPath &&
+      threadPath.toLowerCase() === rememberedPath.toLowerCase() &&
+      (source === 'none' || source === 'document_title')
+    ) {
+      sideChatMatched = true;
+      sideChatName = boundName;
+      source = 'bound_thread_url';
+    }
+
     return {
       sideChatName: sideChatName || '未知聊天',
       boundSideChat: boundName,
+      threadPath,
       isMainChat,
       sideChatMatched,
       source
@@ -847,9 +1010,11 @@
       return { busy: true, toolActivity: false, reason: 'stop_button_visible' };
     }
 
-    const ariaBusy = safeQuery(doc, '[aria-busy="true"]');
-    if (ariaBusy && isVisibleElement(ariaBusy)) {
-      return { busy: true, toolActivity: true, reason: 'aria_busy' };
+    const ariaBusyNodes = safeQueryAll(doc, '[aria-busy="true"]');
+    for (const ariaBusy of ariaBusyNodes) {
+      if (isVisibleElement(ariaBusy) && !isInsideSidebarRegion(ariaBusy)) {
+        return { busy: true, toolActivity: true, reason: 'aria_busy' };
+      }
     }
 
     let toolEl = customSelectors.toolActivity ? safeQuery(doc, customSelectors.toolActivity) : null;
@@ -859,7 +1024,7 @@
 
     const statusNodes = safeQueryAll(doc, '[role="status"], [data-testid*="thinking" i], [data-testid*="tool" i], [data-testid*="loading" i]');
     for (const node of statusNodes) {
-      if (!isVisibleElement(node)) continue;
+      if (!isVisibleElement(node) || isInsideSidebarRegion(node)) continue;
       const text = (node.textContent || '').trim();
       if (text && TOOL_ACTIVITY_RE.test(text)) {
         return { busy: false, toolActivity: true, reason: 'tool_status_widget' };
@@ -924,6 +1089,10 @@
       .slice(0, 8)
       .map(summarizeNodeSanitized);
 
+    const topBarElements = findTopBarCandidates(doc)
+      .slice(0, 10)
+      .map((c) => summarizeNodeSanitized(c.el));
+
     const snapshot = {
       url: loc ? `${loc.origin || ''}${loc.pathname || ''}` : '',
       title: doc ? String(doc.title || '').slice(0, 80) : '',
@@ -941,7 +1110,8 @@
       },
       candidates: {
         inputs: candidateInputs,
-        actionButtons: candidateButtons
+        actionButtons: candidateButtons,
+        topBarElements
       },
       inspectedAt: new Date().toISOString()
     };

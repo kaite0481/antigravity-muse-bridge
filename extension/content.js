@@ -11,6 +11,7 @@
     config: {
       boundSideChat: 'AGY-Bridge',
       strictSideChat: true,
+      boundThreadPaths: {},
       forward: {
         quiescenceMs: 4000,
         toolQuiescenceMs: 8000,
@@ -26,10 +27,12 @@
     selectors: { ...D.DEFAULT_SELECTORS },
     killSwitch: false,
     lastUrl: location.href,
+    lastPathname: location.pathname,
     lastSideChatKey: '',
     activeWatcher: null, // { taskId, machine, lastProgressAt }
     lastReportedTabStateJson: '',
     lastForcedTabReportAt: 0,
+    lastHeartbeatAt: 0,
     awaitingInitialHydration: true,
     hydrationStartedAt: Date.now(),
     hydrationLastCount: 0,
@@ -38,12 +41,50 @@
     userInteractedSinceLoad: false,
     persistedSeenIds: [],
     persistedSeenSet: new Set(),
+    triggerRetryCounts: new Map(),
+    pendingTriggerIds: new Set(),
+    contextInvalidated: false,
+    observer: null,
+    tickTimer: null,
     pickerActive: false,
     pickerCleanup: null
   };
 
   const PERSISTED_SEEN_KEY = 'museBridgeSeenIds';
   const MAX_PERSISTED_SEEN = 800;
+
+  function handleRuntimeError(err) {
+    const msg = err?.message || String(err || '');
+    if (msg.includes('Extension context invalidated')) {
+      localState.contextInvalidated = true;
+      stopObservers();
+    }
+    return msg;
+  }
+
+  function safeRuntimeSendMessage(message) {
+    if (localState.contextInvalidated) {
+      return Promise.resolve({ ok: false, error: 'Extension context invalidated', fatal: true });
+    }
+    try {
+      return chrome.runtime.sendMessage(message).then(
+        (res) => res || { ok: true },
+        (err) => {
+          const errMsg = handleRuntimeError(err);
+          return { ok: false, error: errMsg, fatal: localState.contextInvalidated };
+        }
+      );
+    } catch (err) {
+      const errMsg = handleRuntimeError(err);
+      return Promise.resolve({ ok: false, error: errMsg, fatal: localState.contextInvalidated });
+    }
+  }
+
+  function reapplyPersistedSeenIds() {
+    for (const id of localState.persistedSeenIds) {
+      echoGuard.seenFingerprints.add(`id:${id}`);
+    }
+  }
 
   async function loadPersistedSeenIds() {
     try {
@@ -95,14 +136,49 @@
       sideChatName: side.sideChatName,
       sideChatMatched: side.sideChatMatched,
       isMainChat: side.isMainChat,
+      threadPath: side.threadPath || '',
+      sideSource: side.source || 'none',
       calibrated: isCalibrated(),
       busy: Boolean(busyState.busy || busyState.toolActivity || localState.activeWatcher),
       lastSeenAt: new Date().toISOString()
     };
   }
 
+  function maybeLearnBoundThread(side) {
+    if (!side || !side.sideChatMatched || !side.threadPath || side.source === 'bound_thread_url') {
+      return;
+    }
+    const boundName = (side.boundSideChat || localState.config.boundSideChat || 'AGY-Bridge').trim();
+    const key = boundName.toLowerCase();
+    if (!key) return;
+    const existingMap = localState.config.boundThreadPaths && typeof localState.config.boundThreadPaths === 'object'
+      ? localState.config.boundThreadPaths
+      : {};
+    if (existingMap[key] === side.threadPath) return;
+
+    localState.config.boundThreadPaths = {
+      ...existingMap,
+      [key]: side.threadPath
+    };
+    safeRuntimeSendMessage({
+      type: 'content.bound_thread_learned',
+      payload: {
+        boundSideChat: boundName,
+        threadPath: side.threadPath
+      }
+    });
+  }
+
   function reportTabStateIfChanged(force = false) {
     const tabState = buildTabState();
+    if (tabState.sideChatMatched) {
+      maybeLearnBoundThread({
+        sideChatMatched: tabState.sideChatMatched,
+        boundSideChat: localState.config.boundSideChat,
+        threadPath: tabState.threadPath,
+        source: tabState.sideSource
+      });
+    }
     const keyObj = {
       url: tabState.url,
       title: tabState.title,
@@ -116,17 +192,27 @@
       return tabState;
     }
     localState.lastReportedTabStateJson = serialized;
-    chrome.runtime.sendMessage({ type: 'content.tab_state', payload: tabState }).catch(() => {});
+    safeRuntimeSendMessage({ type: 'content.tab_state', payload: tabState });
     return tabState;
+  }
+
+  function getThreadIdentityKey(loc, side) {
+    const pathname = String(loc?.pathname || '').trim().replace(/\/+$/, '');
+    if (/^\/(?:thread|chat)\/[^/\s?#]+$/i.test(pathname)) {
+      return pathname.toLowerCase();
+    }
+    return `${pathname}|${side?.sideChatName || ''}`;
   }
 
   function seedWatermarkForCurrentThread() {
     const { items } = D.findMessageListAndItems(document, localState.selectors);
     echoGuard.seedWatermark(items);
+    reapplyPersistedSeenIds();
     rememberRealDomIds(items);
     const side = D.detectSideChatState(document, location, localState.config, localState.selectors);
     localState.lastUrl = location.href;
-    localState.lastSideChatKey = `${location.pathname}|${side.sideChatName}`;
+    localState.lastPathname = location.pathname;
+    localState.lastSideChatKey = getThreadIdentityKey(location, side);
     // Strict quiescent hydration barrier: never fire triggers for existing history loaded after
     // page open/refresh (even if slow proxy takes 5-15s!). Only arm after DOM stabilizes for 2.5s.
     localState.awaitingInitialHydration = true;
@@ -138,8 +224,8 @@
 
   function checkThreadSwitchAndWatermark() {
     const side = D.detectSideChatState(document, location, localState.config, localState.selectors);
-    const key = `${location.pathname}|${side.sideChatName}`;
-    if (!echoGuard.watermarkSeeded || location.href !== localState.lastUrl || key !== localState.lastSideChatKey) {
+    const key = getThreadIdentityKey(location, side);
+    if (!echoGuard.watermarkSeeded || key !== localState.lastSideChatKey) {
       seedWatermarkForCurrentThread();
       reportTabStateIfChanged(true);
       return true;
@@ -346,20 +432,86 @@
     };
   }
 
+  function rollbackFailedTrigger(items, trigger) {
+    if (!trigger) return;
+    if (trigger.triggerMessageId) {
+      echoGuard.processedTriggers.delete(trigger.triggerMessageId);
+    }
+    const expectedMsgId =
+      trigger.source === 'extension_user' && trigger.triggerMessageId?.startsWith('user:')
+        ? trigger.triggerMessageId.slice('user:'.length)
+        : null;
+
+    for (let i = items.length - 1; i >= 0; i--) {
+      const m = items[i];
+      const fp = P.computeMessageFingerprint(m);
+      const matchesUser = expectedMsgId && fp === expectedMsgId;
+      const matchesMuse =
+        trigger.source === 'extension_muse' &&
+        m.role === 'assistant' &&
+        (trigger.triggerMessageId?.startsWith(`muse:${fp}:`) ||
+          P.normalizeText(m.content || m.text || '') === P.normalizeText(trigger.rawText || ''));
+      if (matchesUser || matchesMuse) {
+        if (P.isRealDomId(m.id)) {
+          echoGuard.seenFingerprints.delete(`id:${m.id.trim()}`);
+        } else {
+          echoGuard.seenFingerprints.delete(fp);
+          const contentHash = P.sha256Hex(P.normalizeText(m.content || m.text || ''));
+          echoGuard.seenFingerprints.delete(`h:${m.role || 'u'}:${contentHash}`);
+        }
+        break;
+      }
+    }
+  }
+
+  function dispatchReverseTrigger(trigger, items) {
+    const tid = trigger?.triggerMessageId || '';
+    if (tid && localState.pendingTriggerIds.has(tid)) {
+      return;
+    }
+    if (tid) {
+      localState.pendingTriggerIds.add(tid);
+    }
+
+    safeRuntimeSendMessage({
+      type: 'content.reverse_trigger',
+      payload: trigger
+    }).then((resp) => {
+      if (tid) localState.pendingTriggerIds.delete(tid);
+      if (resp && resp.ok) {
+        if (tid) localState.triggerRetryCounts.delete(tid);
+        rememberRealDomIds(items);
+        return;
+      }
+      if (resp?.fatal) {
+        return;
+      }
+      const attempts = tid ? (localState.triggerRetryCounts.get(tid) || 0) + 1 : 1;
+      if (attempts <= 5) {
+        if (tid) localState.triggerRetryCounts.set(tid, attempts);
+        rollbackFailedTrigger(items, trigger);
+      }
+    });
+  }
+
   function evaluateTick() {
+    if (localState.contextInvalidated) return;
     if (checkThreadSwitchAndWatermark()) {
       return;
     }
 
-    const { container: listEl, items } = D.findMessageListAndItems(document, localState.selectors);
+    const { list: listEl, items } = D.findMessageListAndItems(document, localState.selectors);
     const busyState = D.detectBusyState(document, localState.selectors);
     const side = D.detectSideChatState(document, location, localState.config, localState.selectors);
     const now = Date.now();
+
+    maybeLearnBoundThread(side);
 
     // Strict Quiescent Hydration Barrier: NEVER replay historical messages on page open/refresh!
     if (localState.awaitingInitialHydration) {
       if (items.length > 0) {
         echoGuard.seedWatermark(items);
+        reapplyPersistedSeenIds();
         rememberRealDomIds(items);
         if (items.length !== localState.hydrationLastCount) {
           localState.hydrationLastCount = items.length;
@@ -386,21 +538,41 @@
       localState.hydratedItemCount = 0;
     }
 
-    // Bulk jump & scrollback guard:
-    // - Prepended older history (scroll-up) has unseen items while the latest bubble is already seen -> watermark!
-    // - Delayed historical batch load (>= 4 unseen at once, or >= 3 when jumping from 0 items) -> watermark!
-    // - Allows 2 unseen messages appended at the tail (e.g. mobile `/agy` + instant Muse reply arriving within one
-    //   throttled background-tab tick) so live remote commands are never swallowed!
+    // Scrollback prepend guard: only mark unseen history BEFORE the last seen message,
+    // without wiping tail new messages or blocking forward/reverse evaluation.
+    let lastSeenIdx = -1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (echoGuard.isSeen(items[i])) {
+        lastSeenIdx = i;
+        break;
+      }
+    }
+    if (!localState.activeWatcher && lastSeenIdx > 0) {
+      let hasPrependedUnseen = false;
+      for (let i = 0; i < lastSeenIdx; i++) {
+        if (!echoGuard.isSeen(items[i])) {
+          echoGuard.markSeen(items[i]);
+          hasPrependedUnseen = true;
+        }
+      }
+      if (hasPrependedUnseen) {
+        rememberRealDomIds(items.slice(0, lastSeenIdx + 1));
+      }
+    }
+
+    // Bulk jump guard (after scrollback prepends are marked):
+    // - When starting from 0 items, >= 3 unseen messages at once indicates delayed history load.
+    // - Once hydrated, allow up to 11 unseen messages at once (covers throttled background tabs
+    //   receiving multiple mobile turns before waking) and only watermark >= 12.
     let unseenCount = 0;
     for (const m of items) {
       if (!echoGuard.isSeen(m)) unseenCount += 1;
     }
-    const lastItemSeen = items.length > 0 && echoGuard.isSeen(items[items.length - 1]);
-    const isScrollbackPrepend = lastItemSeen && unseenCount > 0;
     const isBulkHistoryJump =
-      unseenCount >= 4 || (localState.hydratedItemCount === 0 && unseenCount >= 3);
-    if (!localState.activeWatcher && (isScrollbackPrepend || isBulkHistoryJump)) {
+      unseenCount >= 12 || (localState.hydratedItemCount === 0 && unseenCount >= 3);
+    if (!localState.activeWatcher && isBulkHistoryJump) {
       echoGuard.seedWatermark(items);
+      reapplyPersistedSeenIds();
       rememberRealDomIds(items);
       localState.hydratedItemCount = items.length;
       reportTabStateIfChanged(false);
@@ -426,22 +598,22 @@
         if (items.length > 0) {
           echoGuard.markSeen(items[items.length - 1]);
         }
-        chrome.runtime.sendMessage({
+        safeRuntimeSendMessage({
           type: 'content.task_complete',
           payload: outcome.result
-        }).catch(() => {});
+        });
         reportTabStateIfChanged(true);
       } else if (outcome.state === 'pending' && now - w.lastProgressAt >= 2000) {
         w.lastProgressAt = now;
-        chrome.runtime.sendMessage({
+        safeRuntimeSendMessage({
           type: 'content.task_progress',
           payload: outcome.progress
-        }).catch(() => {});
+        });
       }
     }
 
     // 2. Reverse trigger watcher (works identically for Mobile Muse sync AND manual PC Edge typing!
-    // Never filters by document.hasFocus() or local vs synced origin.)
+    // Never filters by local vs synced origin.)
     if (!localState.activeWatcher) {
       const triggers = P.detectReverseTriggers(items, {
         echoGuard,
@@ -456,11 +628,7 @@
         if (localState.killSwitch && trigger.controlAction !== 'stop' && trigger.controlAction !== 'status' && trigger.controlAction !== 'reset') {
           continue;
         }
-        rememberRealDomIds(items);
-        chrome.runtime.sendMessage({
-          type: 'content.reverse_trigger',
-          payload: trigger
-        }).catch(() => {});
+        dispatchReverseTrigger(trigger, items);
       }
     } else {
       // Even during an active forward loop, allow emergency `/agy stop` typed by the user!
@@ -476,12 +644,17 @@
       });
       for (const trigger of triggers) {
         if (trigger.controlAction === 'stop' || trigger.controlAction === 'status') {
-          chrome.runtime.sendMessage({
-            type: 'content.reverse_trigger',
-            payload: trigger
-          }).catch(() => {});
+          dispatchReverseTrigger(trigger, items);
         }
       }
+    }
+
+    if (now - localState.lastHeartbeatAt >= 20000) {
+      localState.lastHeartbeatAt = now;
+      safeRuntimeSendMessage({
+        type: 'content.heartbeat',
+        payload: buildTabState()
+      });
     }
 
     const forcePeriodicReport = now - localState.lastForcedTabReportAt >= 15000;
@@ -701,12 +874,33 @@
     }, 250);
   }
 
+  function stopObservers() {
+    if (mutationDebounce) {
+      clearTimeout(mutationDebounce);
+      mutationDebounce = null;
+    }
+    if (localState.tickTimer) {
+      clearInterval(localState.tickTimer);
+      localState.tickTimer = null;
+    }
+    if (localState.observer) {
+      try {
+        localState.observer.disconnect();
+      } catch {
+        // ignore
+      }
+      localState.observer = null;
+    }
+  }
+
   function startObservers() {
+    stopObservers();
     seedWatermarkForCurrentThread();
 
     const observer = new MutationObserver(() => {
       scheduleEvaluate();
     });
+    localState.observer = observer;
     if (document.body) {
       observer.observe(document.body, {
         childList: true,
@@ -716,7 +910,7 @@
     }
 
     // Periodic fallback for quiescence settlement & SPA route changes
-    setInterval(() => {
+    localState.tickTimer = setInterval(() => {
       evaluateTick();
     }, 1000);
   }

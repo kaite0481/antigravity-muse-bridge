@@ -2,6 +2,23 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [2.1.0] - 2026-12-17
+
+### Added
+- **Zero-Paste Token Auto-Pairing (`extension/local-pair.json` + `background.js`)**:
+  - `deploy-new-pc.ps1` and `toolbox.ps1` automatically write a git-ignored `extension/local-pair.json` for the local Edge extension; on initial load (or `4003` token mismatch), `background.js` reads it privately via `chrome.runtime.getURL('local-pair.json')` (never exposed in `web_accessible_resources`) and pairs with the local Daemon with zero manual token pasting.
+  - `deploy-new-pc.ps1` copies the `extension` folder path directly into the Windows clipboard (1-second `Ctrl+V` + Enter when loading unpacked extension), auto-installs Node.js 22+ via `winget` without interactive `Y/n` prompts (`-NoAutoInstallNode` opt-out), cleanly stops older daemon processes on upgrade, and auto-opens Edge tabs immediately.
+- **1-Line Online Windows Installer (`scripts/web-install.ps1`)**:
+  - Pure PowerShell 5.1 script (`irm https://raw.githubusercontent.com/kaite0481/antigravity-muse-bridge/main/scripts/web-install.ps1 | iex`) that fetches the latest portable release zip (with automatic `main.zip` fallback), updates files safely while preserving `%USERPROFILE%\.antigravity-muse-bridge`, and invokes `scripts\deploy-new-pc.ps1`.
+- **6-Layer SideChat Detection & Persistent URL Binding (`shared/protocol.mjs`, `shared/config.mjs`, `daemon/ws-hub.mjs`, `extension/dom-engine.js`, `extension/content.js`, `extension/popup.*`)**:
+  - Added `[data-testid="hatch-chat-switcher-trigger"]` detector (stripping `.sr-only` accessibility labels), collapsed-sidebar `a[href]` thread lookup, top-bar text scan, and persistent `boundThreadPaths` URL fallback.
+  - Added auto-learning `ext.bound_thread_learned` WS sync and popup **「📌 绑定当前页为旁聊」** button, plus real-time extension action badges (`ON` green / `!` amber / `OFF` red / `STOP` red) and Daemon logs on side-chat match transitions.
+
+### Fixed
+- **Streaming `agy-cmd` Swallow Fix (`extension/protocol-parser.js`)**: Fixed a critical race where live `muse.ai` streamed incomplete `agy-cmd` JSON while `isBusy === false` and caused `detectReverseTriggers` to permanently mark the trailing assistant DOM ID as seen on the first tick before closing backticks arrived; trailing assistant messages now stay eligible until finalized by a subsequent message, while `processedTriggers` deduplicates each block precisely and startup `seedWatermark` continues blocking history replay.
+- **Chinese Date Suffixes & Thread Watermark Stability (`extension/dom-engine.js`, `extension/content.js`)**: Stripped `12月3日`, `2026年12月3日`, `12/3`, `2026-12-03` suffixes in `cleanSideChatName()`, switched `content.js` thread identity keys to stable `/thread/...` paths, fixed `{ list: listEl, items }` destructuring bug, preserved `persistedSeenIds` across `seedWatermark()`, fixed scrollback prepend handling without swallowing tail messages, and raised throttled post-hydration `isBulkHistoryJump` threshold to `>= 12`.
+- **MV3 Reliability, Zombie WS Healing & Right-Sidebar Isolation (`extension/background.js`, `daemon/ws-hub.mjs`, `plugin/sidecars/desktop_relay/relay.mjs`)**: Added idempotent `ensureInitialized()` barrier in `background.js`, 120s-TTL `pendingOutbox` queue, 20s content keepalive heartbeats, 30s alarm watchdog, zombie WS termination (`> 60s` / `> 65s` idle), 5x transient trigger retry with rollback, `popup.save_settings` Daemon `PUT /api/v1/config` sync, `<aside>`/`<nav>` exclusion in `detectBusyState()`, and increased `desktop_relay` cold-start idle grace from `4s` to `15s`.
+
 ## [2.0.0] - 2026-12-03
 
 ### Added
