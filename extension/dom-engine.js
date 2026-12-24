@@ -613,6 +613,7 @@
 
   function classifyMessageRole(el, containerRect, detectedSpeakerRole = null) {
     const explicit = (
+      safeAttr(el, 'data-message-role') ||
       safeAttr(el, 'data-role') ||
       safeAttr(el, 'data-message-author-role') ||
       safeAttr(el, 'data-author') ||
@@ -1212,6 +1213,47 @@
     return 'none';
   }
 
+  function findSideChatRow(doc, targetName) {
+    const target = String(targetName || '').trim().toLowerCase();
+    if (!doc || !target) return null;
+
+    const candidateGroups = [
+      safeQueryAll(doc, '[data-testid="hatch-thread-row"]'),
+      safeQueryAll(doc, 'a[href*="/thread/"], a[href*="/chat/"]')
+    ];
+
+    let partialMatch = null;
+    for (const group of candidateGroups) {
+      for (const el of group) {
+        if (!el || !isVisibleElement(el)) continue;
+        const label = cleanSideChatName(getTextExcludingSrOnly(el) || el.textContent || '');
+        if (!label || MAIN_CHAT_LABEL_RE.test(label)) continue;
+        const lower = label.toLowerCase();
+        if (lower === target) return el;
+        if (!partialMatch && lower.includes(target)) {
+          partialMatch = el;
+        }
+      }
+    }
+    return partialMatch;
+  }
+
+  function switchToSideChat(doc, targetName) {
+    const name = String(targetName || '').trim();
+    const row = findSideChatRow(doc, name);
+    if (!row) {
+      return { ok: false, error: `未在侧栏找到旁聊「${name}」` };
+    }
+    if (typeof row.click === 'function') {
+      row.click();
+    }
+    return {
+      ok: true,
+      clicked: true,
+      label: cleanSideChatName(getTextExcludingSrOnly(row) || row.textContent || '')
+    };
+  }
+
   root.MuseBridgeDom = {
     DEFAULT_SELECTORS,
     cleanSideChatName,
@@ -1221,6 +1263,8 @@
     findMessageListAndItems,
     detectSideChatState,
     detectBusyState,
+    findSideChatRow,
+    switchToSideChat,
     inspectDomStructure,
     setInputValueReactSafe,
     triggerSendAction

@@ -2,6 +2,24 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.0.0] - 2026-12-24
+
+### Added
+- **Native Muse Desktop CDP Direct Bridge (`daemon/muse-desktop-cdp.mjs` + `daemon/ws-hub.mjs` + `daemon/server.mjs`)**:
+  - Connects directly to the official Meta Muse Windows desktop app (`Facebook.Muse` / `Muse.Root.exe`, WebView2 on `127.0.0.1:9229`) via Chrome DevTools Protocol using pure Node.js built-ins (zero extra npm dependencies).
+  - Injects the battle-tested `protocol-parser.js` + `dom-engine.js` + `content.js` engine via `Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate` with an isolated CDP shim (`__AGY_BRIDGE_RUNTIME__` / `__AGY_BRIDGE_STORAGE__` + `__agyMuseCdpEmit` binding) without mutating `window.chrome`.
+  - **Dual-Transport Priority & Seamless Failover**: prefers `muse-desktop-cdp` when online (`museDesktop.preferOverExtension: true`), suppresses duplicate `reverse_trigger`/`task_progress`/`task_complete`/`page_loaded` events from any standby Edge tab, and automatically fails over to Edge MV3 extension if Muse Desktop closes.
+  - **Automated Side-Chat Switching**: added `findSideChatRow()` / `switchToSideChat()` in `extension/dom-engine.js`, `switch_side_chat` command + `autoSwitchSideChat` support in `extension/content.js`, and `POST /api/v1/forward/switch-sidechat` (alias `/api/v1/muse/switch-sidechat`).
+- **One-Click Muse Desktop CDP Policy Helpers & v3.0 Installer (`scripts/enable-muse-desktop-cdp.ps1`, `scripts/disable-muse-desktop-cdp.ps1`, `installer/MuseBridgeInstaller.cs`)**:
+  - Scoped strictly to `HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments\Muse.Root.exe = --remote-debugging-port=9229` (zero impact on other WebView2 apps; instant rollback via `disable-muse-desktop-cdp.ps1`).
+  - Upgraded standalone `.exe` installer to `v3.0.0` with a live **「Muse 桌面直连」** status card, **「🖥️ 启用 Muse 桌面直连」** button (self-elevating UAC helper), **「🌐 备选：Edge 扩展」** button, and CLI flags (`--enable-desktop-cdp`, `--disable-desktop-cdp`, `--apply-desktop-cdp-policy`, `--remove-desktop-cdp-policy`, `--cdp-port`).
+- **Dedicated CDP Automated Test Suite (`tests/muse-desktop-cdp.test.mjs`)**:
+  - Verifies DOM `data-message-role` / `hatch-thread-row` / `switchToSideChat`, clean shim wrapping (no `window.chrome` mutation, no `hasFocus`), full mock CDP handshake, bidirectional RPC, standby Edge dedup, and automatic failover.
+
+### Changed
+- Added `museDesktop` configuration schema (`enabled`, `cdpPort`, `pollIntervalMs`, `autoSwitchSideChat`, `preferOverExtension`) in `shared/config.mjs` with live hot-reconfigure via `PUT /api/v1/config`.
+- Added explicit `data-message-role` role detection in `extension/dom-engine.js` and replaced direct `chrome.runtime` / `chrome.storage.local` calls in `extension/content.js` with `BRIDGE_RUNTIME` / `BRIDGE_STORAGE` adapters plus `__AGY_BRIDGE_TEARDOWN__` clean re-injection hook.
+
 ## [2.2.0] - 2026-12-24
 
 ### Added

@@ -8,6 +8,7 @@ import { BRIDGE_VERSION, SSE_EVENTS } from '../shared/protocol.mjs';
 import { EchoRegistry } from './echo-registry.mjs';
 import { ForwardManager } from './forward-manager.mjs';
 import { BridgeLogger } from './logger.mjs';
+import { MuseDesktopCdpBridge } from './muse-desktop-cdp.mjs';
 import { ReverseManager } from './reverse-manager.mjs';
 import { BridgeError, StateMachine } from './state-machine.mjs';
 import { ExtensionWsHub } from './ws-hub.mjs';
@@ -424,6 +425,8 @@ export async function createBridgeServer({
   pingIntervalMs = 20000,
   sseKeepaliveMs = 15000,
   userMuseCooldownMs = 20000,
+  enableMuseDesktopCdp = false,
+  cdpPort,
 } = {}) {
   const store = createConfigStore(homeDir);
   const config = store.getConfig();
@@ -473,6 +476,17 @@ export async function createBridgeServer({
     logger,
     pingIntervalMs,
   });
+
+  const museDesktopBridge = enableMuseDesktopCdp
+    ? new MuseDesktopCdpBridge({
+        store,
+        wsHub,
+        stateMachine,
+        echoRegistry,
+        logger,
+        cdpPort,
+      })
+    : null;
 
   const desktopRelayAdapter = createDesktopRelayAdapter(wsHub, logger);
   const activeExecutor = createHybridBridgeExecutor({
@@ -555,11 +569,24 @@ export async function createBridgeServer({
   }
 
   function buildStatusPayload() {
+    const mdCfg = store.getConfig().museDesktop || {};
     return {
       lockState: stateMachine.lockState,
       killSwitch: stateMachine.killSwitch,
       killSwitchReason: stateMachine.killSwitchReason,
       extension: wsHub.getExtensionState(),
+      museDesktop: museDesktopBridge
+        ? museDesktopBridge.getStatus()
+        : {
+            enabled: mdCfg.enabled !== false,
+            cdpPort: mdCfg.cdpPort || 9229,
+            connected: false,
+            targetUrl: null,
+            title: null,
+            lastConnectedAt: null,
+            lastError: null,
+          },
+      activeMuseTransport: wsHub.getActiveTransport(),
       desktopRelay: wsHub.getDesktopRelayState(),
       activeBackend: activeExecutor.getActiveBackend(),
       agyHealth: { ...cachedAgyHealth },
@@ -978,6 +1005,9 @@ export async function createBridgeServer({
               cliExecutor.allowMuseModeOverride = Boolean(updated.reverse.allowMuseModeOverride);
             }
           }
+          if (museDesktopBridge && patch && typeof patch === 'object' && patch.museDesktop) {
+            await museDesktopBridge.reconfigure(updated.museDesktop);
+          }
           wsHub.broadcastConfigUpdate();
           logger.info('system', 'Updated bridge config');
           broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
@@ -1039,6 +1069,14 @@ export async function createBridgeServer({
         if (method === 'POST' && (pathname === '/api/v1/forward/start-picker' || pathname === '/api/v1/selectors/picker')) {
           const result = await forwardManager.startPicker();
           sendJson(res, 200, result);
+          return;
+        }
+        if (method === 'POST' && (pathname === '/api/v1/forward/switch-sidechat' || pathname === '/api/v1/muse/switch-sidechat')) {
+          const body = await readJsonBody(req);
+          const target = body?.target || store.getConfig().boundSideChat || 'AGY-Bridge';
+          const result = await wsHub.sendCommand('switch_side_chat', { target }, 8000);
+          broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+          sendJson(res, 200, { ok: true, ...result });
           return;
         }
         if (method === 'GET' && pathname === '/api/v1/forward/sessions') {
@@ -1238,6 +1276,10 @@ export async function createBridgeServer({
       broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
     }).catch(() => {});
 
+    if (museDesktopBridge) {
+      museDesktopBridge.start();
+    }
+
     logger.info('system', `Bridge daemon listening on http://${bindHost}:${actualPort}`);
     return {
       host: bindHost,
@@ -1257,6 +1299,9 @@ export async function createBridgeServer({
     }
     sseClients.clear();
     reverseManager.abortAll();
+    if (museDesktopBridge) {
+      await museDesktopBridge.stop();
+    }
     wsHub.close();
     persistAllState();
     await new Promise((resolve) => {
@@ -1281,6 +1326,7 @@ export async function createBridgeServer({
     stateMachine,
     echoRegistry,
     wsHub,
+    museDesktopBridge,
     forwardManager,
     reverseManager,
     logger,
@@ -1297,7 +1343,7 @@ const isMainModule =
 
 if (isMainModule) {
   const portEnv = process.env.MUSE_BRIDGE_PORT ? Number(process.env.MUSE_BRIDGE_PORT) : undefined;
-  const instance = await createBridgeServer({ port: portEnv });
+  const instance = await createBridgeServer({ port: portEnv, enableMuseDesktopCdp: true });
   const info = await instance.start();
   console.log(`[antigravity-muse-bridge] Daemon running at ${info.url}`);
   console.log(`[antigravity-muse-bridge] Data dir: ${instance.store.paths.root}`);

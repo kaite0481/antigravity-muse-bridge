@@ -1,4 +1,4 @@
-# Antigravity ↔ Muse 双向自动交互系统 v2.2 — 源码与成品清单
+# Antigravity ↔ Muse 双向自动交互系统 v3.0 — 源码与成品清单
 
 本归档包含**全部原始源代码**、**开箱即用的预构建成品**、**自动化测试套件**与**新电脑傻瓜式部署说明书**，不含任何个人账号密码、2FA 密钥、Token 或运行日志。
 
@@ -8,7 +8,7 @@
 
 | 文件 / 目录 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `antigravity-muse-bridge-installer.exe` | **独立 GUI/CLI 安装器** | GitHub Release 预构建独立安装器（C# 5.0 / .NET 4.8，内置离线载荷与 `node_modules/ws`，一键安装/升级修复/彻底卸载，支持 `--install`/`--uninstall`/`--status`/`--version`） |
+| `antigravity-muse-bridge-installer.exe` | **独立 GUI/CLI 安装器** | GitHub Release 预构建独立安装器（C# 5.0 / .NET 4.8，内置离线载荷与 `node_modules/ws`，支持一键启用 **Muse 桌面直连**、升级修复与彻底卸载，含 `--install`/`--uninstall`/`--enable-desktop-cdp`/`--disable-desktop-cdp`/`--cdp-port`/`--status`/`--version`） |
 | `一键部署到新电脑.bat` | **零粘贴安装器** | 双击全自动装 Node 22、插件、自启、生成免密配对 `local-pair.json`、复制扩展路径到剪贴板并开 Edge（零二进制备选方案） |
 | `scripts\web-install.ps1` | **1 行在线安装** | 复制 `irm .../web-install.ps1 \| iex` 自动拉取最新便携包并完成全量部署 |
 | `管理工具箱.bat` | **一站式菜单** | 双击打开 1~9 中文傻瓜交互菜单（复制 Token、体检、启停服务、弹窗添加工作区目录、登录 `agy.exe`、卸载自启与跑单测） |
@@ -40,7 +40,8 @@
 - `shared/protocol.mjs`：WS/HTTP 消息信封、防死循环前缀（`[AGY-TASK`/`[AGY-STATUS`/`[AGY-RESULT`/`[AGY-ERR`/`[AGY-DONE]`）、SHA-256 哈希、分段器、`/agy` 与 `agy-cmd` 解析器
 - `shared/config.mjs`：配置与持久化存储管理（自动按 `os.homedir()` 解析 `%USERPROFILE%\.antigravity-muse-bridge\`，零硬编码用户名）
 - `daemon/server.mjs`：仅监听 `127.0.0.1:18790` 的 HTTP/WS/SSE 主服务、CSRF 保护、非阻塞健康检查、`/api/v1/telemetry` 指标聚合与桌面/CLI 混合执行路由
-- `daemon/ws-hub.mjs`：双通道 WebSocket 中心（`/ws/extension` 连接 Edge 扩展；`/ws/desktop-relay` 连接 Antigravity 桌面端 Sidecar）
+- `daemon/muse-desktop-cdp.mjs`：零依赖原生 Meta Muse Windows 桌面端（`Muse.Root.exe` WebView2 `127.0.0.1:9229`）CDP 直连引擎，隔离注入运行时 shim（不改 `window.chrome`），支持自动切换旁聊与无感断线重连
+- `daemon/ws-hub.mjs`：双通道中心（`muse-desktop-cdp` 优先 + Edge `/ws/extension` 热备防重与无缝故障切换；`/ws/desktop-relay` 连接 Antigravity 桌面端 Sidecar）
 - `daemon/forward-manager.mjs`：目标一正向编排器（会话轮次 `maxRounds`、冷却、超时、严控旁聊）
 - `daemon/reverse-manager.mjs`：目标二反向编排器（工作区白名单 403 拦截、会话按 `{id, mode, cwd}` 隔离、20 秒防希尔薇同轮重复触发、防模式降级）
 - `daemon/state-machine.mjs`：方向互斥锁（`IDLE / FORWARD_BUSY / REVERSE_BUSY / ABORTED`）与全局 `killSwitch`
@@ -71,5 +72,5 @@
 ### 5. 独立安装器、备用本地 Web 控制台、运维脚本 & 自动化测试
 - `installer/MuseBridgeInstaller.cs`、`installer/installer.manifest`：独立 Windows GUI/CLI 安装器与卸载器源码（暗色 Frosted-Graphite WinForms、`asInvoker`、Per-Monitor V2 DPI）
 - `dashboard/index.html`、`app.js`、`styles.css`：轻量级备用浏览器控制台（`http://127.0.0.1:18790/`）
-- `scripts/build-installer.ps1`、`web-install.ps1`、`deploy-new-pc.ps1`、`toolbox.ps1`、`install-plugin.ps1`、`install-autostart.ps1`、`uninstall-autostart.ps1`、`start-daemon.ps1`、`stop-daemon.ps1`、`doctor.ps1`、`login-agy.ps1`、`launch-daemon-hidden.vbs`、`muse-ctl.mjs`
-- `tests/daemon.test.mjs`、`tests/agy-integration.test.mjs`、`tests/extension-logic.test.mjs`（44 项全量自动化单测与回归测试，附带 `.github/workflows/ci.yml` Windows CI 构建与自检）
+- `scripts/enable-muse-desktop-cdp.ps1`、`disable-muse-desktop-cdp.ps1`、`build-installer.ps1`、`web-install.ps1`、`deploy-new-pc.ps1`、`toolbox.ps1`、`install-plugin.ps1`、`install-autostart.ps1`、`uninstall-autostart.ps1`、`start-daemon.ps1`、`stop-daemon.ps1`、`doctor.ps1`、`login-agy.ps1`、`launch-daemon-hidden.vbs`、`muse-ctl.mjs`
+- `tests/daemon.test.mjs`、`tests/agy-integration.test.mjs`、`tests/extension-logic.test.mjs`、`tests/muse-desktop-cdp.test.mjs`（47 项全量自动化单测、CDP 联调与回归测试，附带 `.github/workflows/ci.yml` Windows CI 构建与自检）

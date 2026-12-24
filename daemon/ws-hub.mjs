@@ -54,12 +54,40 @@ export class ExtensionWsHub extends EventEmitter {
     this.lastExtActivityAt = 0;
     this.pendingRpc = new Map();
 
+    this.cdpTransport = null;
+    this.standbySuppressedLogged = false;
+
     this.desktopRelaySocket = null;
     this.desktopRelayPingTimer = null;
     this.lastRelayActivityAt = 0;
 
-    this.extensionState = this._emptyExtensionState();
+    this.edgeState = this._emptyExtensionState();
+    this.cdpState = this._emptyExtensionState();
     this.desktopRelayState = this._emptyDesktopRelayState();
+  }
+
+  get extensionState() {
+    const active = this.getActiveTransport();
+    const base = active === 'muse-desktop-cdp'
+      ? this.cdpState
+      : active === 'edge-extension'
+        ? this.edgeState
+        : (this.cdpState.lastSeenAt ? this.cdpState : this.edgeState);
+    return {
+      ...base,
+      connected: active !== 'none',
+      transport: active,
+      edgeConnected: this.isEdgeConnected(),
+      museDesktopConnected: this.isCdpConnected(),
+    };
+  }
+
+  set extensionState(next) {
+    if (this.getActiveTransport() === 'muse-desktop-cdp') {
+      this.cdpState = { ...this._emptyExtensionState(), ...(next || {}) };
+    } else {
+      this.edgeState = { ...this._emptyExtensionState(), ...(next || {}) };
+    }
   }
 
   _emptyExtensionState() {
@@ -90,11 +118,75 @@ export class ExtensionWsHub extends EventEmitter {
   }
 
   getExtensionState() {
-    return { ...this.extensionState };
+    return this.extensionState;
+  }
+
+  isEdgeConnected() {
+    return Boolean(this.socket && this.socket.readyState === WebSocket.OPEN);
+  }
+
+  isCdpConnected() {
+    return Boolean(this.cdpTransport && typeof this.cdpTransport.isConnected === 'function' && this.cdpTransport.isConnected());
+  }
+
+  getActiveTransport() {
+    const preferCdp = this.store.getConfig()?.museDesktop?.preferOverExtension !== false;
+    const cdpUp = this.isCdpConnected();
+    const edgeUp = this.isEdgeConnected();
+    if (preferCdp) {
+      if (cdpUp) return 'muse-desktop-cdp';
+      if (edgeUp) return 'edge-extension';
+      return 'none';
+    }
+    if (edgeUp) return 'edge-extension';
+    if (cdpUp) return 'muse-desktop-cdp';
+    return 'none';
   }
 
   isConnected() {
-    return Boolean(this.socket && this.socket.readyState === WebSocket.OPEN);
+    return this.getActiveTransport() !== 'none';
+  }
+
+  attachCdpTransport(transport) {
+    if (this.cdpTransport && this.cdpTransport !== transport) {
+      this._rejectPendingForTransport('muse-desktop-cdp', 'CDP transport replaced');
+    }
+    this.cdpTransport = transport;
+    this.standbySuppressedLogged = false;
+    this.stateMachine.bumpStat('wsConnections');
+    this.cdpState = {
+      ...this._emptyExtensionState(),
+      connected: true,
+      extensionId: 'muse-desktop-cdp',
+      tabId: 'muse-desktop',
+      lastSeenAt: new Date().toISOString(),
+    };
+    this.logger.info('ws', 'Muse Desktop CDP transport attached', {
+      activeTransport: this.getActiveTransport(),
+    });
+    this.emit('status_change', this.getExtensionState());
+  }
+
+  detachCdpTransport(reason = 'CDP disconnected') {
+    if (!this.cdpTransport && !this.cdpState.connected) return;
+    this.cdpTransport = null;
+    this.standbySuppressedLogged = false;
+    this.cdpState = {
+      ...this.cdpState,
+      connected: false,
+      busy: false,
+    };
+    this._rejectPendingForTransport('muse-desktop-cdp', reason || 'Muse Desktop CDP disconnected');
+    this.logger.info('ws', 'Muse Desktop CDP transport detached', {
+      reason,
+      activeTransport: this.getActiveTransport(),
+    });
+    this.emit('status_change', this.getExtensionState());
+  }
+
+  handleCdpEnvelope(envelope) {
+    if (!envelope || typeof envelope !== 'object') return;
+    this._handleIncomingEnvelope(envelope, 'muse-desktop-cdp');
   }
 
   getDesktopRelayState() {
@@ -165,24 +257,28 @@ export class ExtensionWsHub extends EventEmitter {
       } catch {
         // ignore
       }
-      this._rejectAllPending('Extension connection replaced');
+      this._rejectPendingForTransport('edge-extension', 'Extension connection replaced');
     }
 
     this.socket = ws;
     this.lastExtActivityAt = Date.now();
+    this.standbySuppressedLogged = false;
     this.stateMachine.bumpStat('wsConnections');
     const now = new Date().toISOString();
-    this.extensionState = {
+    this.edgeState = {
       ...this._emptyExtensionState(),
       connected: true,
       lastSeenAt: now,
     };
 
-    this.logger.info('ws', 'Edge extension connected', { origin: origin || '(none)' });
+    this.logger.info('ws', 'Edge extension connected', {
+      origin: origin || '(none)',
+      activeTransport: this.getActiveTransport(),
+    });
     this._startPingLoop();
 
-    // Send daemon.welcome immediately
-    this.sendEnvelope(
+    // Send daemon.welcome immediately directly to Edge socket
+    this._sendToEdge(
       createEnvelope(WS_TYPES.DAEMON_WELCOME, {
         config: this.store.getConfig(),
         selectors: this.store.getSelectors(),
@@ -204,13 +300,15 @@ export class ExtensionWsHub extends EventEmitter {
       this._stopPingLoop();
       this.socket = null;
       this.lastExtActivityAt = 0;
-      this.extensionState = {
-        ...this.extensionState,
+      this.edgeState = {
+        ...this.edgeState,
         connected: false,
         busy: false,
       };
-      this._rejectAllPending('Extension disconnected');
-      this.emit('disconnected', { code, reason });
+      this._rejectPendingForTransport('edge-extension', 'Extension disconnected');
+      if (!this.isConnected()) {
+        this.emit('disconnected', { code, reason });
+      }
       this.emit('status_change', this.getExtensionState());
     });
 
@@ -224,7 +322,7 @@ export class ExtensionWsHub extends EventEmitter {
     if (!this.pingIntervalMs || this.pingIntervalMs <= 0) return;
     const zombieTimeoutMs = this.pingIntervalMs >= 1000 ? Math.max(60000, this.pingIntervalMs * 3) : 0;
     this.pingTimer = setInterval(() => {
-      if (!this.isConnected()) return;
+      if (!this.isEdgeConnected()) return;
       if (zombieTimeoutMs > 0 && this.lastExtActivityAt > 0 && Date.now() - this.lastExtActivityAt > zombieTimeoutMs) {
         this.logger.warn('ws', 'Extension WS heartbeat timed out; terminating stale socket', {
           idleMs: Date.now() - this.lastExtActivityAt,
@@ -236,7 +334,7 @@ export class ExtensionWsHub extends EventEmitter {
         }
         return;
       }
-      this.sendEnvelope(createEnvelope(WS_TYPES.DAEMON_PING, { ts: new Date().toISOString() }));
+      this._sendToEdge(createEnvelope(WS_TYPES.DAEMON_PING, { ts: new Date().toISOString() }));
     }, this.pingIntervalMs);
     if (typeof this.pingTimer.unref === 'function') {
       this.pingTimer.unref();
@@ -250,17 +348,24 @@ export class ExtensionWsHub extends EventEmitter {
     }
   }
 
-  _rejectAllPending(reason) {
+  _rejectPendingForTransport(transport, reason) {
     for (const [id, entry] of this.pendingRpc.entries()) {
+      if (transport && entry.transport !== transport) continue;
       clearTimeout(entry.timer);
       entry.reject(new BridgeError(reason, { code: 'EXTENSION_DISCONNECTED', statusCode: 503 }));
       this.pendingRpc.delete(id);
     }
   }
 
-  _updateTabFields(payload = {}) {
-    const prevMatched = Boolean(this.extensionState.sideChatMatched);
-    const next = { ...this.extensionState, connected: true, lastSeenAt: new Date().toISOString() };
+  _rejectAllPending(reason) {
+    this._rejectPendingForTransport(null, reason);
+  }
+
+  _updateTabFields(payload = {}, source = 'edge-extension') {
+    const stateKey = source === 'muse-desktop-cdp' ? 'cdpState' : 'edgeState';
+    const current = this[stateKey];
+    const prevMatched = Boolean(current.sideChatMatched);
+    const next = { ...current, connected: true, lastSeenAt: new Date().toISOString() };
     if (payload.extensionId !== undefined) next.extensionId = payload.extensionId;
     if (payload.tabId !== undefined) next.tabId = payload.tabId;
     if (payload.url !== undefined) next.url = payload.url;
@@ -269,17 +374,19 @@ export class ExtensionWsHub extends EventEmitter {
     if (payload.sideChatMatched !== undefined) next.sideChatMatched = Boolean(payload.sideChatMatched);
     if (payload.calibrated !== undefined) next.calibrated = Boolean(payload.calibrated);
     if (payload.busy !== undefined) next.busy = Boolean(payload.busy);
-    this.extensionState = next;
+    this[stateKey] = next;
 
     if (payload.sideChatMatched !== undefined && prevMatched !== next.sideChatMatched) {
       if (next.sideChatMatched) {
         this.logger.info('ws', 'SideChat matched', {
+          transport: source,
           sideChatName: next.sideChatName,
           url: next.url,
           sideChatMatched: true,
         });
       } else {
         this.logger.warn('ws', 'SideChat match lost', {
+          transport: source,
           sideChatName: next.sideChatName,
           url: next.url,
           sideChatMatched: false,
@@ -294,44 +401,69 @@ export class ExtensionWsHub extends EventEmitter {
       this.logger.warn('ws', 'Ignored malformed WS message', { error: parsed.error });
       return;
     }
-    const { envelope } = parsed;
+    this._handleIncomingEnvelope(parsed.envelope, 'edge-extension');
+  }
+
+  _handleIncomingEnvelope(envelope, source = 'edge-extension') {
     const { type, payload } = envelope;
-    this.lastExtActivityAt = Date.now();
-    this.extensionState.lastSeenAt = new Date().toISOString();
+    const isActive = source === this.getActiveTransport();
+    const stateKey = source === 'muse-desktop-cdp' ? 'cdpState' : 'edgeState';
+    if (source === 'edge-extension') {
+      this.lastExtActivityAt = Date.now();
+    }
+    this[stateKey].lastSeenAt = new Date().toISOString();
+
+    if (
+      !isActive &&
+      (type === WS_TYPES.EXT_REVERSE_TRIGGER ||
+        type === WS_TYPES.EXT_TASK_PROGRESS ||
+        type === WS_TYPES.EXT_TASK_COMPLETE ||
+        type === 'ext.page_loaded')
+    ) {
+      if (!this.standbySuppressedLogged) {
+        this.standbySuppressedLogged = true;
+        this.logger.info('ws', 'Suppressing duplicate events from standby transport', {
+          standby: source,
+          active: this.getActiveTransport(),
+        });
+      }
+      return;
+    }
 
     switch (type) {
       case WS_TYPES.EXT_HELLO:
         if (payload?.tabState && typeof payload.tabState === 'object') {
-          this._updateTabFields(payload.tabState);
+          this._updateTabFields(payload.tabState, source);
         }
-        this._updateTabFields(payload);
-        this.logger.info('ws', 'Received ext.hello', {
-          extensionId: this.extensionState.extensionId,
-          tabId: this.extensionState.tabId,
-          sideChatName: this.extensionState.sideChatName,
-          sideChatMatched: this.extensionState.sideChatMatched,
+        this._updateTabFields(payload, source);
+        this.logger.info('ws', `Received ext.hello (${source})`, {
+          extensionId: this[stateKey].extensionId,
+          tabId: this[stateKey].tabId,
+          sideChatName: this[stateKey].sideChatName,
+          sideChatMatched: this[stateKey].sideChatMatched,
         });
         this.emit('status_change', this.getExtensionState());
         break;
 
       case WS_TYPES.EXT_PONG:
         if (payload && Object.keys(payload).length > 0) {
-          this._updateTabFields(payload);
+          this._updateTabFields(payload, source);
         }
         break;
 
       case WS_TYPES.EXT_TAB_STATE:
-        this._updateTabFields(payload);
+        this._updateTabFields(payload, source);
         this.emit('status_change', this.getExtensionState());
         break;
 
       case 'ext.page_loaded':
         if (payload && typeof payload === 'object') {
-          this._updateTabFields(payload);
+          this._updateTabFields(payload, source);
         }
         this.logger.info('ws', 'Muse page opened/reloaded; starting clean session baseline', {
-          sideChatName: this.extensionState.sideChatName,
-          url: this.extensionState.url,
+          transport: source,
+          sideChatName: this[stateKey].sideChatName,
+          url: this[stateKey].url,
         });
         this.emit('page_loaded', payload || {});
         this.emit('status_change', this.getExtensionState());
@@ -375,8 +507,8 @@ export class ExtensionWsHub extends EventEmitter {
           ? { ...payload.selectors, source: payload.source || 'picker' }
           : { ...payload, source: payload.source || 'picker' };
         const updated = this.store.updateSelectors(selectorsPatch);
-        this.extensionState.calibrated = true;
-        this.logger.info('ws', 'Selectors calibrated by extension', { source: updated.source });
+        this[stateKey].calibrated = true;
+        this.logger.info('ws', 'Selectors calibrated by client', { source: updated.source, transport: source });
         this.broadcastConfigUpdate();
         this.emit('selectors_calibrated', updated);
         this.emit('status_change', this.getExtensionState());
@@ -397,6 +529,7 @@ export class ExtensionWsHub extends EventEmitter {
               },
             });
             this.logger.info('ws', 'Learned bound sideChat thread URL', {
+              transport: source,
               boundSideChat: boundName,
               threadPath: cleanPath,
             });
@@ -413,8 +546,8 @@ export class ExtensionWsHub extends EventEmitter {
     }
   }
 
-  sendEnvelope(envelope) {
-    if (!this.isConnected()) return false;
+  _sendToEdge(envelope) {
+    if (!this.isEdgeConnected()) return false;
     try {
       this.socket.send(JSON.stringify(envelope));
       return true;
@@ -424,21 +557,39 @@ export class ExtensionWsHub extends EventEmitter {
     }
   }
 
+  sendEnvelope(envelope) {
+    const active = this.getActiveTransport();
+    if (active === 'muse-desktop-cdp' && this.cdpTransport) {
+      return this.cdpTransport.sendEnvelope(envelope);
+    }
+    if (active === 'edge-extension') {
+      return this._sendToEdge(envelope);
+    }
+    return false;
+  }
+
   broadcastConfigUpdate() {
-    return this.sendEnvelope(
-      createEnvelope(WS_TYPES.DAEMON_CONFIG_UPDATE, {
-        config: this.store.getConfig(),
-        selectors: this.store.getSelectors(),
-        killSwitch: this.stateMachine.killSwitch,
-        recentEchoHashes: this.echoRegistry.getHashes(),
-      })
-    );
+    const env = createEnvelope(WS_TYPES.DAEMON_CONFIG_UPDATE, {
+      config: this.store.getConfig(),
+      selectors: this.store.getSelectors(),
+      killSwitch: this.stateMachine.killSwitch,
+      recentEchoHashes: this.echoRegistry.getHashes(),
+    });
+    let sent = false;
+    if (this.isEdgeConnected()) {
+      sent = this._sendToEdge(env) || sent;
+    }
+    if (this.isCdpConnected() && this.cdpTransport) {
+      sent = this.cdpTransport.sendEnvelope(env) || sent;
+    }
+    return sent;
   }
 
   sendCommand(cmd, args = {}, timeoutMs = 15000) {
-    if (!this.isConnected()) {
+    const active = this.getActiveTransport();
+    if (active === 'none') {
       return Promise.reject(
-        new BridgeError('Edge extension is not connected to daemon.', {
+        new BridgeError('Neither Muse Desktop CDP nor Edge extension is connected to daemon.', {
           code: 'EXTENSION_DISCONNECTED',
           statusCode: 503,
         })
@@ -450,7 +601,7 @@ export class ExtensionWsHub extends EventEmitter {
       const timer = setTimeout(() => {
         this.pendingRpc.delete(envelope.id);
         reject(
-          new BridgeError(`Timed out waiting for extension response to "${cmd}"`, {
+          new BridgeError(`Timed out waiting for ${active} response to "${cmd}"`, {
             code: 'EXTENSION_CMD_TIMEOUT',
             statusCode: 504,
           })
@@ -458,13 +609,15 @@ export class ExtensionWsHub extends EventEmitter {
       }, timeoutMs);
       if (typeof timer.unref === 'function') timer.unref();
 
-      this.pendingRpc.set(envelope.id, { resolve, reject, timer, cmd });
-      const sent = this.sendEnvelope(envelope);
+      this.pendingRpc.set(envelope.id, { resolve, reject, timer, cmd, transport: active });
+      const sent = active === 'muse-desktop-cdp'
+        ? this.cdpTransport.sendEnvelope(envelope)
+        : this._sendToEdge(envelope);
       if (!sent) {
         clearTimeout(timer);
         this.pendingRpc.delete(envelope.id);
         reject(
-          new BridgeError('Failed to send command to Edge extension.', {
+          new BridgeError(`Failed to send command to ${active}.`, {
             code: 'EXTENSION_SEND_FAILED',
             statusCode: 503,
           })
@@ -686,6 +839,7 @@ export class ExtensionWsHub extends EventEmitter {
     this._stopPingLoop();
     this._stopDesktopRelayPingLoop();
     this._rejectAllPending('Daemon shutting down');
+    this.cdpTransport = null;
     if (this.socket) {
       try {
         this.socket.terminate();

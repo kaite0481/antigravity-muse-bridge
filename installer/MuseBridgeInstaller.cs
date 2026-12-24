@@ -15,26 +15,31 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Antigravity <-> Muse Bridge Installer")]
 [assembly: AssemblyDescription("Standalone Windows GUI/CLI installer and uninstaller for Antigravity <-> Muse Bridge")]
 [assembly: AssemblyCompany("kaite0481")]
 [assembly: AssemblyProduct("Antigravity <-> Muse Bridge")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("2.2.0.0")]
-[assembly: AssemblyFileVersion("2.2.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace AntigravityMuseBridgeInstaller
 {
     internal static class InstallerInfo
     {
-        public const string Version = "2.2.0";
+        public const string Version = "3.0.0";
         public const string RepoUrl = "https://github.com/kaite0481/antigravity-muse-bridge";
         public const string PayloadResourceName = "MuseBridgePayload.zip";
         public const string LogoResourceName = "MuseBridgeLogo.png";
         public const string StartupShortcutName = "AntigravityMuseBridge.lnk";
         public const int DefaultPort = 18790;
+        public const int DefaultCdpPort = 9229;
         public const int MinNodeMajor = 22;
+        public const string MusePolicySubKey = @"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments";
+        public const string MusePolicyValueName = "Muse.Root.exe";
+        public const string MuseAumid = @"shell:AppsFolder\Facebook.Muse_8xx8rvfyw5nnt!App";
     }
 
     internal sealed class CliOptions
@@ -46,6 +51,9 @@ namespace AntigravityMuseBridgeInstaller
         public bool NoAutoNode = false;
         public bool PurgeData = false;
         public bool Quiet = false;
+        public bool EnableDesktopCdp = false;
+        public bool DisableDesktopCdp = false;
+        public int CdpPort = InstallerInfo.DefaultCdpPort;
         public string LogFile = null;
         public string ParseError = null;
     }
@@ -62,6 +70,10 @@ namespace AntigravityMuseBridgeInstaller
         public string nodePath;
         public string nodeVersion;
         public int port;
+        public bool museDesktopInstalled;
+        public bool museDesktopPolicyEnabled;
+        public bool museDesktopCdpOnline;
+        public int museDesktopCdpPort;
     }
 
     internal sealed class NodeProbeResult
@@ -238,6 +250,7 @@ namespace AntigravityMuseBridgeInstaller
                 }
             }
 
+            int cdpPort = GetConfiguredCdpPort();
             var status = new BridgeStatus();
             status.version = InstallerInfo.Version;
             status.installed = File.Exists(Path.Combine(dir, @"daemon\server.mjs"));
@@ -249,7 +262,181 @@ namespace AntigravityMuseBridgeInstaller
             status.nodePath = node.Path;
             status.nodeVersion = node.VersionText;
             status.port = port;
+            status.museDesktopInstalled = CheckMuseDesktopInstalled();
+            status.museDesktopPolicyEnabled = CheckMuseDesktopCdpPolicy(cdpPort);
+            status.museDesktopCdpOnline = CheckMuseDesktopCdpOnline(cdpPort);
+            status.museDesktopCdpPort = cdpPort;
             return status;
+        }
+
+        public static int GetConfiguredCdpPort()
+        {
+            string cfgPath = Path.Combine(GetBridgeHome(), "config.json");
+            if (File.Exists(cfgPath))
+            {
+                try
+                {
+                    var dict = DeserializeDict(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    object mdObj;
+                    if (dict != null && dict.TryGetValue("museDesktop", out mdObj))
+                    {
+                        var md = mdObj as Dictionary<string, object>;
+                        object pObj;
+                        if (md != null && md.TryGetValue("cdpPort", out pObj) && pObj != null)
+                        {
+                            int parsed;
+                            if (int.TryParse(pObj.ToString(), out parsed) && parsed >= 1024 && parsed <= 65535)
+                            {
+                                return parsed;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return InstallerInfo.DefaultCdpPort;
+        }
+
+        public static bool CheckMuseDesktopInstalled()
+        {
+            try
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string pkgData = Path.Combine(localAppData, @"Packages\Facebook.Muse_8xx8rvfyw5nnt");
+                if (Directory.Exists(pkgData)) return true;
+                string aliasDir = Path.Combine(localAppData, @"Microsoft\WindowsApps\Facebook.Muse_8xx8rvfyw5nnt");
+                if (Directory.Exists(aliasDir)) return true;
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        public static bool CheckMuseDesktopCdpPolicy(int port)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(InstallerInfo.MusePolicySubKey, false))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue(InstallerInfo.MusePolicyValueName);
+                    if (val == null) return false;
+                    string s = val.ToString();
+                    return s.IndexOf("--remote-debugging-port=", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool CheckMuseDesktopCdpOnline(int port)
+        {
+            try
+            {
+                string url = string.Format("http://127.0.0.1:{0}/json/version", port);
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Proxy = null;
+                req.Timeout = 1000;
+                req.ReadWriteTimeout = 1000;
+                req.KeepAlive = false;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    if ((int)resp.StatusCode != 200) return false;
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string body = sr.ReadToEnd();
+                        return body.IndexOf("webSocketDebuggerUrl", StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void ApplyDesktopCdpPolicyDirect(int port, Logger log)
+        {
+            using (RegistryKey key = Registry.LocalMachine.CreateSubKey(InstallerInfo.MusePolicySubKey))
+            {
+                if (key == null) throw new InvalidOperationException("Failed to open HKLM WebView2 policy key.");
+                key.SetValue(InstallerInfo.MusePolicyValueName, "--remote-debugging-port=" + port, RegistryValueKind.String);
+            }
+            log.Log(string.Format("[OK] Wrote HKLM policy {0} = --remote-debugging-port={1}", InstallerInfo.MusePolicyValueName, port));
+            RestartMuseDesktop(log);
+        }
+
+        public static void RemoveDesktopCdpPolicyDirect(Logger log)
+        {
+            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(InstallerInfo.MusePolicySubKey, true))
+            {
+                if (key != null)
+                {
+                    key.DeleteValue(InstallerInfo.MusePolicyValueName, false);
+                    log.Log("[OK] Removed HKLM policy value: " + InstallerInfo.MusePolicyValueName);
+                }
+            }
+            RestartMuseDesktop(log);
+        }
+
+        private static void RestartMuseDesktop(Logger log)
+        {
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("Muse.Root");
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    try { procs[i].Kill(); procs[i].WaitForExit(3000); } catch { }
+                    finally { procs[i].Dispose(); }
+                }
+            }
+            catch
+            {
+            }
+            Thread.Sleep(1500);
+            try
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", InstallerInfo.MuseAumid) { UseShellExecute = true });
+                log.Log("[OK] Relaunched Muse Desktop via Explorer shell activation.");
+            }
+            catch (Exception ex)
+            {
+                log.Log("[WARN] Failed to relaunch Muse Desktop: " + ex.Message);
+            }
+        }
+
+        public static bool RunElevatedPolicyHelper(bool enable, int port, Logger log)
+        {
+            try
+            {
+                string args = enable
+                    ? string.Format("--apply-desktop-cdp-policy --cdp-port {0}", port)
+                    : "--remove-desktop-cdp-policy";
+                var psi = new ProcessStartInfo();
+                psi.FileName = Application.ExecutablePath;
+                psi.Arguments = args;
+                psi.Verb = "runas";
+                psi.UseShellExecute = true;
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc == null) return false;
+                    proc.WaitForExit(30000);
+                    bool ok = proc.ExitCode == 0;
+                    log.Log(string.Format("[{0}] Elevated policy helper exited with code {1}.", ok ? "OK" : "ERROR", proc.ExitCode));
+                    return ok;
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Log("[ERROR] Elevated policy helper canceled or failed: " + ex.Message);
+                return false;
+            }
         }
 
         public static string SerializeJson(object value)
@@ -1373,10 +1560,26 @@ namespace AntigravityMuseBridgeInstaller
             string extDir = Path.Combine(installDir, "extension");
             SetClipboardTextSafe(extDir, log);
 
-            if (!opts.NoBrowser)
+            if (opts.EnableDesktopCdp)
+            {
+                if (onProgress != null) onProgress(93, "正在启用 Muse 桌面版 CDP 直连策略...");
+                RunElevatedPolicyHelper(true, opts.CdpPort, log);
+            }
+            else if (opts.DisableDesktopCdp)
+            {
+                if (onProgress != null) onProgress(93, "正在移除 Muse 桌面版 CDP 直连策略...");
+                RunElevatedPolicyHelper(false, opts.CdpPort, log);
+            }
+
+            bool desktopCdpOnline = CheckMuseDesktopCdpOnline(opts.CdpPort);
+            if (!opts.NoBrowser && !desktopCdpOnline)
             {
                 if (onProgress != null) onProgress(96, "正在打开 Edge 引导页...");
                 OpenEdgeGuidance(port, log);
+            }
+            else if (desktopCdpOnline)
+            {
+                log.Log(string.Format("[OK] Muse Desktop CDP already online on 127.0.0.1:{0}; skipped forcing Edge tabs.", opts.CdpPort));
             }
 
             if (onProgress != null) onProgress(100, "安装完成！");
@@ -1539,15 +1742,15 @@ namespace AntigravityMuseBridgeInstaller
         private readonly StatusCard _cardNode;
         private readonly StatusCard _cardDaemon;
         private readonly StatusCard _cardPlugin;
-        private readonly StatusCard _cardAutostart;
+        private readonly StatusCard _cardDesktopCdp;
         private readonly TextBox _txtInstallDir;
         private readonly CheckBox _chkAutostart;
         private readonly CheckBox _chkOpenEdge;
         private readonly CheckBox _chkPurgeData;
         private readonly Button _btnInstall;
+        private readonly Button _btnEnableDesktop;
         private readonly Button _btnOpenEdge;
         private readonly Button _btnAddWorkspace;
-        private readonly Button _btnOpenConsole;
         private readonly Button _btnUninstall;
         private readonly ProgressBar _progress;
         private readonly Label _lblProgress;
@@ -1644,14 +1847,14 @@ namespace AntigravityMuseBridgeInstaller
             _cardPlugin = new StatusCard("Antigravity 插件");
             _cardPlugin.Dock = DockStyle.Fill;
             _cardPlugin.Margin = new Padding(3, 0, 3, 0);
-            _cardAutostart = new StatusCard("开机自启");
-            _cardAutostart.Dock = DockStyle.Fill;
-            _cardAutostart.Margin = new Padding(6, 0, 0, 0);
+            _cardDesktopCdp = new StatusCard("Muse 桌面直连");
+            _cardDesktopCdp.Dock = DockStyle.Fill;
+            _cardDesktopCdp.Margin = new Padding(6, 0, 0, 0);
 
             cardGrid.Controls.Add(_cardNode, 0, 0);
             cardGrid.Controls.Add(_cardDaemon, 1, 0);
             cardGrid.Controls.Add(_cardPlugin, 2, 0);
-            cardGrid.Controls.Add(_cardAutostart, 3, 0);
+            cardGrid.Controls.Add(_cardDesktopCdp, 3, 0);
             body.Controls.Add(cardGrid);
 
             // Install Dir Panel
@@ -1712,32 +1915,33 @@ namespace AntigravityMuseBridgeInstaller
             btnRow.WrapContents = false;
             btnRow.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
-            _btnInstall = CreateStyledButton("🚀 一键安装 / 升级修复", Indigo, Color.White, 178, 36);
-            _btnInstall.Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold);
+            _btnInstall = CreateStyledButton("🚀 一键安装 / 升级修复", Indigo, Color.White, 170, 36);
+            _btnInstall.Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold);
             _btnInstall.Margin = new Padding(0, 0, 8, 0);
             _btnInstall.Click += OnInstallClick;
 
-            _btnOpenEdge = CreateStyledButton("🌐 打开 Edge 加载扩展", SurfaceColor, TextPrimary, 152, 36);
+            _btnEnableDesktop = CreateStyledButton("🖥️ 启用 Muse 桌面直连", Color.FromArgb(16, 85, 65), Color.White, 152, 36);
+            _btnEnableDesktop.FlatAppearance.BorderColor = Emerald;
+            _btnEnableDesktop.Margin = new Padding(0, 0, 8, 0);
+            _btnEnableDesktop.Click += OnEnableDesktopCdpClick;
+
+            _btnOpenEdge = CreateStyledButton("🌐 备选：Edge 扩展", SurfaceColor, TextPrimary, 134, 36);
             _btnOpenEdge.Margin = new Padding(0, 0, 8, 0);
             _btnOpenEdge.Click += OnOpenEdgeClick;
 
-            _btnAddWorkspace = CreateStyledButton("📂 添加工作区白名单", SurfaceColor, TextPrimary, 142, 36);
+            _btnAddWorkspace = CreateStyledButton("📂 添加工作区白名单", SurfaceColor, TextPrimary, 138, 36);
             _btnAddWorkspace.Margin = new Padding(0, 0, 8, 0);
             _btnAddWorkspace.Click += OnAddWorkspaceClick;
 
-            _btnOpenConsole = CreateStyledButton("📊 打开控制台", SurfaceColor, TextPrimary, 110, 36);
-            _btnOpenConsole.Margin = new Padding(0, 0, 8, 0);
-            _btnOpenConsole.Click += OnOpenConsoleClick;
-
-            _btnUninstall = CreateStyledButton("🗑️ 一键彻底卸载", Color.FromArgb(69, 20, 24), Color.FromArgb(254, 202, 202), 126, 36);
+            _btnUninstall = CreateStyledButton("🗑️ 一键彻底卸载", Color.FromArgb(69, 20, 24), Color.FromArgb(254, 202, 202), 114, 36);
             _btnUninstall.FlatAppearance.BorderColor = Rose;
             _btnUninstall.Margin = new Padding(0);
             _btnUninstall.Click += OnUninstallClick;
 
             btnRow.Controls.Add(_btnInstall);
+            btnRow.Controls.Add(_btnEnableDesktop);
             btnRow.Controls.Add(_btnOpenEdge);
             btnRow.Controls.Add(_btnAddWorkspace);
-            btnRow.Controls.Add(_btnOpenConsole);
             btnRow.Controls.Add(_btnUninstall);
             body.Controls.Add(btnRow);
 
@@ -1888,8 +2092,10 @@ namespace AntigravityMuseBridgeInstaller
             if (st.pluginInstalled) _cardPlugin.SetState("已安装 " + (st.pluginVersion ?? ""), "muse-bridge", Emerald);
             else _cardPlugin.SetState("未安装", "点击一键安装部署", Rose);
 
-            if (st.autostartEnabled) _cardAutostart.SetState("已启用", InstallerInfo.StartupShortcutName, Emerald);
-            else _cardAutostart.SetState("未启用", "Startup 目录", TextMuted);
+            if (st.museDesktopCdpOnline) _cardDesktopCdp.SetState("已直连 :" + st.museDesktopCdpPort, "零 Edge 桌面模式就绪", Emerald);
+            else if (st.museDesktopPolicyEnabled) _cardDesktopCdp.SetState("已配策略·待启动", "打开 Muse 桌面版即可", Amber);
+            else if (st.museDesktopInstalled) _cardDesktopCdp.SetState("未启用直连", "点下方按钮启用(或走Edge)", TextMuted);
+            else _cardDesktopCdp.SetState("未检测到桌面版", "请安装桌面版或走 Edge", TextMuted);
 
             IsStatusRendered = true;
         }
@@ -2073,6 +2279,32 @@ namespace AntigravityMuseBridgeInstaller
             }
         }
 
+        private void OnEnableDesktopCdpClick(object sender, EventArgs e)
+        {
+            if (_busy) return;
+            int cdpPort = InstallerCore.GetConfiguredCdpPort();
+            DialogResult dr = MessageBox.Show(this,
+                "即将为 Muse.Root.exe 单独写入 WebView2 本地调试策略（127.0.0.1:" + cdpPort + "），并重启 Muse 桌面版以启用零 Edge 桌面直连。\n\n此操作会弹出一次 Windows 管理员 (UAC) 授权确认，不影响系统其他应用。是否继续？",
+                "启用 Muse 桌面直连", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (dr != DialogResult.Yes) return;
+
+            SetBusy(true);
+            UpdateProgress(40, "正在请求管理员权限写入 Muse.Root.exe CDP 策略...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = InstallerCore.RunElevatedPolicyHelper(true, cdpPort, _logger);
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        SetBusy(false);
+                        UpdateProgress(ok ? 100 : 0, ok ? "Muse 桌面直连已启用，等待守护进程连接..." : "启用失败或已取消 UAC 授权");
+                        RefreshStatusAsync();
+                    });
+                }
+            });
+        }
+
         private void OnOpenConsoleClick(object sender, EventArgs e)
         {
             try
@@ -2104,6 +2336,31 @@ namespace AntigravityMuseBridgeInstaller
                 else if (string.Equals(a, "--no-auto-node", StringComparison.OrdinalIgnoreCase)) opts.NoAutoNode = true;
                 else if (string.Equals(a, "--purge-data", StringComparison.OrdinalIgnoreCase)) opts.PurgeData = true;
                 else if (string.Equals(a, "--quiet", StringComparison.OrdinalIgnoreCase)) opts.Quiet = true;
+                else if (string.Equals(a, "--enable-desktop-cdp", StringComparison.OrdinalIgnoreCase)) opts.EnableDesktopCdp = true;
+                else if (string.Equals(a, "--disable-desktop-cdp", StringComparison.OrdinalIgnoreCase)) opts.DisableDesktopCdp = true;
+                else if (string.Equals(a, "--apply-desktop-cdp-policy", StringComparison.OrdinalIgnoreCase)) opts.Mode = "apply-desktop-cdp-policy";
+                else if (string.Equals(a, "--remove-desktop-cdp-policy", StringComparison.OrdinalIgnoreCase)) opts.Mode = "remove-desktop-cdp-policy";
+                else if (a.StartsWith("--cdp-port=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int cp;
+                    if (!int.TryParse(a.Substring("--cdp-port=".Length), out cp) || cp < 1024 || cp > 65535)
+                    {
+                        opts.ParseError = "Invalid value for --cdp-port";
+                        return opts;
+                    }
+                    opts.CdpPort = cp;
+                }
+                else if (string.Equals(a, "--cdp-port", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length) { opts.ParseError = "Missing value for --cdp-port"; return opts; }
+                    int cp;
+                    if (!int.TryParse(args[++i], out cp) || cp < 1024 || cp > 65535)
+                    {
+                        opts.ParseError = "Invalid value for --cdp-port";
+                        return opts;
+                    }
+                    opts.CdpPort = cp;
+                }
                 else if (a.StartsWith("--install-dir=", StringComparison.OrdinalIgnoreCase)) opts.InstallDir = a.Substring("--install-dir=".Length);
                 else if (string.Equals(a, "--install-dir", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2216,6 +2473,34 @@ namespace AntigravityMuseBridgeInstaller
                 try
                 {
                     InstallerCore.RunUninstall(opts, logger, null);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    logger.Log("[ERROR] " + ex.Message);
+                    return 1;
+                }
+            }
+
+            if (opts.Mode == "apply-desktop-cdp-policy")
+            {
+                try
+                {
+                    InstallerCore.ApplyDesktopCdpPolicyDirect(opts.CdpPort, logger);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    logger.Log("[ERROR] " + ex.Message);
+                    return 1;
+                }
+            }
+
+            if (opts.Mode == "remove-desktop-cdp-policy")
+            {
+                try
+                {
+                    InstallerCore.RemoveDesktopCdpPolicyDirect(logger);
                     return 0;
                 }
                 catch (Exception ex)

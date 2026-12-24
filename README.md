@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20%C2%B7%20Edge%20%C2%B7%20Antigravity-0078D4?style=flat-square&logo=windows" alt="Platform" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D%2022%20LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/Release-v2.2.0-6366F1?style=flat-square" alt="Release v2.2.0" />
+    <img src="https://img.shields.io/badge/Release-v3.0.0-6366F1?style=flat-square" alt="Release v3.0.0" />
     <img src="https://img.shields.io/badge/UI-SEP--1865%20MCP%20Apps-EC4899?style=flat-square" alt="SEP-1865 MCP Apps" />
     <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License MIT" />
   </p>
@@ -24,7 +24,7 @@
 | **📱 手机/网页反向控制可见桌面对话** | 在手机端 Muse App 或 PC Edge 的 **`AGY-Bridge`** 旁聊中发送 `/agy <任务>`（支持中文无空格如 `/agy计算4545/8787`），或自然语言触发流式 ```` ```agy-cmd ````。6 层旁聊检测（含顶栏精确切换器 `[data-testid="hatch-chat-switcher-trigger"]`、折叠侧栏 URL 自动学习绑定与中文日期剥离）确保**折叠左侧栏也 100% 在线**；扩展图标实时绿标 **`ON`** / 告警 **`!`**。 |
 | **🛡️ 4 层防回声、零丢包与僵尸自愈** | 出站 SHA-256 指纹 + `[AGY-*]` 前缀屏蔽 + Quiescent Hydration Barrier + 持久化 `seenTriggerIds`；MV3 Service Worker `pendingOutbox` 断连队列、20s 心跳保活、失败触发器自动回滚重试、以及 Daemon / Sidecar / Edge 三端僵尸 WebSocket 心跳剔除自愈。 |
 | **🔐 零凭据本机安全边界** | 仅监听 `127.0.0.1:18790` 回环，全接口强制随机 256-bit Bearer Token 与 CSRF 校验；**绝不读取、传输或存储** Muse 账号密码、Cookie 或 2FA；Sidecar 的 `ANTIGRAVITY_CSRF_TOKEN` 绝不出进程；反向任务严格校验 `allowedWorkspaces` 目录白名单。 |
-| **🧰 独立 `.exe` 安装器 & 零二进制备选方案** | **选项 A**：下载独立 GUI/CLI **`antigravity-muse-bridge-installer.exe`** 一键安装 / 升级修复 / 彻底卸载；**选项 B**：零二进制 1 行 PowerShell 或便携包双击 **`一键部署到新电脑.bat`**。两者均自动装 Node 22+、装插件、配自启、生成免密配对 `local-pair.json`、复制 `extension` 路径进剪贴板并打开 Edge。 |
+| **🖥️ Muse 桌面版 CDP 直连（v3.0 · 零 Edge）** | 直接通过官方 WebView2 策略端口 `127.0.0.1:9229` 连入 **Meta Muse Windows 桌面端 (`Muse.Root.exe`)**，彻底弃用 Edge 与扩展手动加载！支持自动切换 `AGY-Bridge` 旁聊、双通道主备自动切换与防重复触发；桌面端关闭时可无缝回退至 Edge MV3 扩展。 |
 | **🐾 精雕 Edge 扩展弹窗与像素萌宠** | 3 级自适应 Muse DOM 引擎 + 中文交互式点选校准浮窗；支持 Edge 标签页防休眠与断线重连；右上角内置低调精致的 **「♥ 支持作者」** 弹窗与 6 只可戳动跳跃比心的像素小宠物乐园。 |
 
 ---
@@ -90,14 +90,15 @@ flowchart LR
 > [!IMPORTANT]
 > **请自己运行安装程序或终端命令——不要让 Antigravity 内部的主机 AI 代理自己安装或重启。** 在对话中途请求 IDE 自带的 AI 代理运行安装程序或关闭/重新启动其主机进程，可能会丢掉当前的会话或桥接。请自行双击 GUI 安装程序，或在独立的 PowerShell 窗口中运行安装命令。
 
-### 选项 A：独立安装程序（大多数用户推荐）
+### 选项 A：独立安装程序（大多数用户推荐 · 支持零 Edge 桌面直连）
 
 前往本仓库右侧 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-installer.exe`**（可与同页面 `SHA256SUMS.txt` 校验哈希）并直接双击运行：
 
-1. **Windows（x64 · GUI + CLI）**：内置完整离线载荷（含 `ui/dist/*.html` 与 `node_modules/ws`），零第三方封装依赖。点击 **「🚀 一键安装 / 升级修复」** 会自动检测/通过 `winget` 安装 Node.js `>= 22 LTS`、部署 Antigravity 原生插件（自动执行 `agy.exe plugin validate --strict`）、配置开机静默自启、拉起后台守护进程、写入免密配对文件 `extension/local-pair.json`、复制 `extension` 路径到剪贴板并打开 Edge 引导页（**随时重新运行该 `.exe` 即可一键彻底卸载**，可选保留或清除配置与 Token）。
-   - **支持无头 CLI 自动化参数**：`--version`、`--status`（JSON）、`--install`（`--install-dir` / `--skip-autostart` / `--no-browser` / `--no-auto-node` / `--quiet` / `--log-file`）、`--uninstall`（`--purge-data`）、`--self-test-gui`。
+1. **一键安装核心服务**：点击 **「🚀 一键安装 / 升级修复」**，会自动检测/通过 `winget` 安装 Node.js `>= 22 LTS`、部署 Antigravity 原生插件（自动执行 `agy.exe plugin validate --strict`）、配置开机静默自启、拉起后台守护进程并写入免密配对文件 `extension/local-pair.json`（**随时重新运行该 `.exe` 即可一键彻底卸载**，可选保留或清除配置与 Token）。
+2. **启用 Muse 桌面版直连（推荐 · 零 Edge）**：点击 **「🖥️ 启用 Muse 桌面直连」**，确认 1 次 Windows 管理员 (UAC) 授权即可为 `Muse.Root.exe` 单独写入 WebView2 本地调试策略（`HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments\Muse.Root.exe = --remote-debugging-port=9229`，不影响其他应用；随时可用 `scripts\disable-muse-desktop-cdp.ps1` 一键回滚）并重启 Muse 桌面版，状态卡变绿即 **彻底告别 Edge 浏览器与扩展加载**！
+   - **支持无头 CLI 自动化参数**：`--version`、`--status`（JSON）、`--install`（`--install-dir` / `--skip-autostart` / `--no-browser` / `--no-auto-node` / `--enable-desktop-cdp` / `--disable-desktop-cdp` / `--cdp-port` / `--quiet` / `--log-file`）、`--uninstall`（`--purge-data`）、`--self-test-gui`。
    - **使用卡巴斯基或严格端点防毒软件？** 未签名的开源 C# 安装程序可能触发启发式误报——请直接跳过 `.exe`，改用下方 **选项 B（零二进制脚本）**！
-2. **加载 Edge 扩展（免填 Token）**：在 Edge `edge://extensions` 开启右上角 **开发人员模式** → 点 **加载解压缩的扩展** → 直接 **`Ctrl+V` 粘贴路径并回车** → 扩展自动配对并亮起绿色 **`ON`** 角标！在 `https://muse.ai/` 左侧旁聊新建或进入 **`AGY-Bridge`** 即可。
+3. **（可选热备）Edge MV3 扩展**：若暂未安装 Muse 桌面版，可点击 **「🌐 备选：Edge 扩展」**，在 Edge `edge://extensions` 开启开发人员模式 → 加载解压缩的扩展 → `Ctrl+V` 粘贴路径并回车，即可自动亮起绿色 **`ON`** 角标（与桌面直连同时在线时自动降为热备，防重复触发）。
 
 **首次运行安全提示（开源构建说明）**：
 - **Windows SmartScreen**：由于本开源项目目前没有购买商业 EV 代码签名证书，如果 Windows 弹出“Windows 已保护您的 PC”，请点击 **“更多信息” → “仍要运行”**；下载前可对照 Release 中的 `SHA256SUMS.txt` 验证 SHA-256，或查看 `.github/workflows/ci.yml` 与 `scripts/build-installer.ps1` 自行从源码编译。
@@ -112,8 +113,9 @@ irm https://raw.githubusercontent.com/kaite0481/antigravity-muse-bridge/main/scr
 
 **方式 B2 — 下载便携 ZIP 双击部署（纯鼠标 · 零命令行）**：
 
-1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v2.2.0-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
+1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.0.0-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
 2. **双击根目录的 `一键部署到新电脑.bat`**（自动装 Node 22+、装插件、启服务、生成 `local-pair.json`、复制 `extension` 路径并打开 Edge）。
+3. **如需启用 Muse 桌面版直连（零 Edge）**：在独立终端运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\enable-muse-desktop-cdp.ps1`（会弹 1 次 UAC 授权，自动重启并校验 `127.0.0.1:9229`）。
 
 ### 🧰 日常运维：双击 `管理工具箱.bat`（免命令行 1~9 交互菜单）
 
@@ -192,17 +194,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-new-pc.ps1
 
 ```text
 antigravity-muse-bridge/
-├── daemon/                  # 127.0.0.1:18790 HTTP/WS/SSE 守护进程、双通道路由、锁与防回声引擎
+├── daemon/                  # 127.0.0.1:18790 HTTP/WS/SSE 守护进程、Muse 桌面直连 CDP 引擎 (muse-desktop-cdp.mjs) 与防回声
 ├── shared/                  # 跨模块共享协议、防死循环前缀、分段器与零硬编码配置存储
 ├── mcp/                     # 零依赖 SEP-1865 MCP Apps Stdio Server (9 模型工具 + 7 app-only 工具)
 ├── executor/                # Desktop Relay 优先 + agy.exe CLI 兜底执行器（自动继承系统代理）
 ├── plugin/                  # Antigravity v2.0 插件源包（muse 子代理、muse-loop、AGENTS.md、desktop_relay）
 ├── ui/                      # Frosted Graphite 三视图 MCP App TypeScript 源码与单文件打包管线
-├── extension/               # Edge MV3 扩展源码（6 层旁聊检测、流式 agy-cmd、免密配对、绿标状态角标）
+├── extension/               # Edge MV3 扩展源码（6 层旁聊检测、流式 agy-cmd、免密配对、热备自动切换）
 ├── dashboard/               # 轻量级备用本地 Web 控制台 (http://127.0.0.1:18790/)
 ├── installer/               # 独立 Windows GUI/CLI 安装器 C# 源码与清单 (asInvoker + Per-Monitor V2 DPI)
-├── scripts/                 # build-installer.ps1、1 行在线安装、零粘贴一键部署、1~9 工具箱与体检脚本
-├── tests/                   # 全量自动化单元/集成/回归测试套件（44 项测试 + GitHub Actions CI）
+├── scripts/                 # enable/disable-muse-desktop-cdp.ps1、build-installer.ps1、1 行在线安装、工具箱与体检脚本
+├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（47 项测试 + GitHub Actions CI）
 ├── assets/                  # 高清 Logo、脱敏界面预览图与微信打赏二维码
 ├── 一键部署到新电脑.bat       # 双击全自动安装（自动装 Node 22 / 插件 / 自启 / 免密配对 / 复制扩展路径 / 开 Edge）
 ├── 管理工具箱.bat             # 双击打开 1~9 中文交互菜单（加工作区 / 体检 / 启停 / 复制 Token / 卸载）

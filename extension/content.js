@@ -1,9 +1,24 @@
 (function () {
   'use strict';
 
+  if (typeof globalThis.__AGY_BRIDGE_TEARDOWN__ === 'function') {
+    try {
+      globalThis.__AGY_BRIDGE_TEARDOWN__();
+    } catch {
+      // ignore teardown errors from previous injection
+    }
+  }
+
   const P = globalThis.MuseBridgeProtocol;
   const D = globalThis.MuseBridgeDom;
   if (!P || !D) return;
+
+  const BRIDGE_RUNTIME =
+    globalThis.__AGY_BRIDGE_RUNTIME__ ||
+    (typeof chrome !== 'undefined' && chrome.runtime ? chrome.runtime : null);
+  const BRIDGE_STORAGE =
+    globalThis.__AGY_BRIDGE_STORAGE__ ||
+    (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local ? chrome.storage.local : null);
 
   const echoGuard = new P.EchoGuard({ maxHashes: 500 });
 
@@ -63,11 +78,11 @@
   }
 
   function safeRuntimeSendMessage(message) {
-    if (localState.contextInvalidated) {
+    if (localState.contextInvalidated || !BRIDGE_RUNTIME || typeof BRIDGE_RUNTIME.sendMessage !== 'function') {
       return Promise.resolve({ ok: false, error: 'Extension context invalidated', fatal: true });
     }
     try {
-      return chrome.runtime.sendMessage(message).then(
+      return Promise.resolve(BRIDGE_RUNTIME.sendMessage(message)).then(
         (res) => res || { ok: true },
         (err) => {
           const errMsg = handleRuntimeError(err);
@@ -87,8 +102,9 @@
   }
 
   async function loadPersistedSeenIds() {
+    if (!BRIDGE_STORAGE || typeof BRIDGE_STORAGE.get !== 'function') return;
     try {
-      const res = await chrome.storage.local.get([PERSISTED_SEEN_KEY]);
+      const res = await BRIDGE_STORAGE.get([PERSISTED_SEEN_KEY]);
       const list = Array.isArray(res?.[PERSISTED_SEEN_KEY]) ? res[PERSISTED_SEEN_KEY] : [];
       for (const id of list) {
         if (typeof id === 'string' && id) {
@@ -118,7 +134,9 @@
         const old = localState.persistedSeenIds.shift();
         localState.persistedSeenSet.delete(old);
       }
-      chrome.storage.local.set({ [PERSISTED_SEEN_KEY]: localState.persistedSeenIds }).catch(() => {});
+      if (BRIDGE_STORAGE && typeof BRIDGE_STORAGE.set === 'function') {
+        Promise.resolve(BRIDGE_STORAGE.set({ [PERSISTED_SEEN_KEY]: localState.persistedSeenIds })).catch(() => {});
+      }
     }
   }
 
@@ -248,7 +266,7 @@
   function verifySideChatGuard(overrideStrict, overrideBound) {
     const strict = overrideStrict !== undefined ? Boolean(overrideStrict) : (localState.config.strictSideChat !== false);
     const bound = overrideBound || localState.config.boundSideChat || 'AGY-Bridge';
-    const side = D.detectSideChatState(document, location, { boundSideChat: bound }, localState.selectors);
+    const side = D.detectSideChatState(document, location, { ...localState.config, boundSideChat: bound }, localState.selectors);
     if (strict && !side.sideChatMatched) {
       return {
         ok: false,
@@ -257,6 +275,45 @@
       };
     }
     return { ok: true, side };
+  }
+
+  async function handleSwitchSideChat(args = {}) {
+    const target = String(args.target || args.boundSideChat || localState.config.boundSideChat || 'AGY-Bridge').trim();
+    if (!target) {
+      return { ok: false, error: '未指定目标旁聊名称。' };
+    }
+    const cfgForTarget = { ...localState.config, boundSideChat: target };
+    const before = D.detectSideChatState(document, location, cfgForTarget, localState.selectors);
+    if (before.sideChatMatched && !before.isMainChat) {
+      return { ok: true, data: { ...buildTabState(), switched: false } };
+    }
+    if (typeof D.switchToSideChat !== 'function') {
+      return { ok: false, error: '当前环境不支持自动切换旁聊。' };
+    }
+    const clicked = D.switchToSideChat(document, target);
+    if (!clicked.ok) {
+      return clicked;
+    }
+
+    let matched = false;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      const cur = D.detectSideChatState(document, location, cfgForTarget, localState.selectors);
+      if (cur.sideChatMatched && !cur.isMainChat) {
+        matched = true;
+        break;
+      }
+    }
+
+    await new Promise((r) => setTimeout(r, 350));
+    seedWatermarkForCurrentThread();
+    const stateAfter = reportTabStateIfChanged(true);
+    return {
+      ok: matched,
+      data: { ...stateAfter, switched: true },
+      error: matched ? undefined : '点击旁聊后未能确认切换成功'
+    };
   }
 
   async function injectTextIntoMuse(text, explicitEchoHash) {
@@ -287,7 +344,12 @@
       return { ok: false, error: '紧急停止 (Kill Switch) 已开启，已拦截发送任务。' };
     }
 
-    const guard = verifySideChatGuard(args.strictSideChat, args.boundSideChat);
+    let guard = verifySideChatGuard(args.strictSideChat, args.boundSideChat);
+    if (!guard.ok && (args.autoSwitchSideChat || localState.config.museDesktop?.autoSwitchSideChat)) {
+      const bound = args.boundSideChat || localState.config.boundSideChat || 'AGY-Bridge';
+      await handleSwitchSideChat({ target: bound });
+      guard = verifySideChatGuard(args.strictSideChat, args.boundSideChat);
+    }
     if (!guard.ok) {
       return { ok: false, error: guard.error };
     }
@@ -299,6 +361,11 @@
 
     const taskId = args.taskId || `fwd-${Date.now()}`;
     const { items } = D.findMessageListAndItems(document, localState.selectors);
+    if (!echoGuard.watermarkSeeded) {
+      echoGuard.seedWatermark(items);
+      reapplyPersistedSeenIds();
+    }
+    localState.awaitingInitialHydration = false;
     const lastAssistant = getLastAssistantSnapshot(items);
 
     const injected = await injectTextIntoMuse(text, args.echoHash || args.contentHash);
@@ -340,7 +407,12 @@
   }
 
   async function handleInjectMessage(args) {
-    const guard = verifySideChatGuard(args.strictSideChat, args.boundSideChat);
+    let guard = verifySideChatGuard(args.strictSideChat, args.boundSideChat);
+    if (!guard.ok && (args.autoSwitchSideChat || localState.config.museDesktop?.autoSwitchSideChat)) {
+      const bound = args.boundSideChat || localState.config.boundSideChat || 'AGY-Bridge';
+      await handleSwitchSideChat({ target: bound });
+      guard = verifySideChatGuard(args.strictSideChat, args.boundSideChat);
+    }
     if (!guard.ok) {
       return { ok: false, error: guard.error };
     }
@@ -419,7 +491,7 @@
       const w = localState.activeWatcher;
       localState.activeWatcher = null;
       const result = w.machine.abort(args?.reason || 'aborted', Date.now());
-      chrome.runtime.sendMessage({ type: 'content.task_complete', payload: result }).catch(() => {});
+      safeRuntimeSendMessage({ type: 'content.task_complete', payload: result });
     }
 
     reportTabStateIfChanged(true);
@@ -743,10 +815,10 @@
         picked.updatedAt = new Date().toISOString();
         picked.source = 'picker';
         localState.selectors = picked;
-        chrome.runtime.sendMessage({
+        safeRuntimeSendMessage({
           type: 'content.selectors_calibrated',
           payload: { selectors: picked }
-        }).catch(() => {});
+        });
         reportTabStateIfChanged(true);
       }
     }
@@ -817,12 +889,14 @@
     return { ok: true, data: { started: true } };
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    handleBackgroundMessage(message)
-      .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
-    return true;
-  });
+  if (BRIDGE_RUNTIME && BRIDGE_RUNTIME.onMessage && typeof BRIDGE_RUNTIME.onMessage.addListener === 'function') {
+    BRIDGE_RUNTIME.onMessage.addListener((message, _sender, sendResponse) => {
+      handleBackgroundMessage(message)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+      return true;
+    });
+  }
 
   async function handleBackgroundMessage(message) {
     if (!message || typeof message !== 'object') return { ok: false, error: 'Invalid message' };
@@ -850,6 +924,8 @@
           return handleInspectDom();
         case 'abort_generation':
           return handleAbortGeneration(args);
+        case 'switch_side_chat':
+          return await handleSwitchSideChat(args);
         case 'start_picker':
           return startInteractivePicker();
         case 'update_selectors':
@@ -915,6 +991,11 @@
     }, 1000);
   }
 
+  globalThis.__AGY_BRIDGE_TEARDOWN__ = () => {
+    localState.contextInvalidated = true;
+    stopObservers();
+  };
+
   async function init() {
     await loadPersistedSeenIds();
     // Track genuine user composer interaction so brand-new empty side chats still respond immediately
@@ -928,7 +1009,7 @@
       true
     );
     try {
-      const resp = await chrome.runtime.sendMessage({
+      const resp = await safeRuntimeSendMessage({
         type: 'content.ready',
         tabState: buildTabState()
       });
@@ -939,10 +1020,10 @@
         if (Array.isArray(resp.state.recentEchoHashes)) echoGuard.addHashes(resp.state.recentEchoHashes);
       }
       // Notify daemon of fresh page open/reload so next command starts cleanly without old context
-      chrome.runtime.sendMessage({
+      safeRuntimeSendMessage({
         type: 'content.page_loaded',
         payload: buildTabState()
-      }).catch(() => {});
+      });
     } catch {
       // Service worker may wake on next tick
     }

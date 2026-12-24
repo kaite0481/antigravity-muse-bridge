@@ -9,6 +9,13 @@ export const DEFAULT_CONFIG = Object.freeze({
   boundSideChat: 'AGY-Bridge',
   strictSideChat: true,
   boundThreadPaths: {},
+  museDesktop: {
+    enabled: true,
+    cdpPort: 9229,
+    pollIntervalMs: 3000,
+    autoSwitchSideChat: false,
+    preferOverExtension: true,
+  },
   forward: {
     maxRounds: 5,
     perTurnTimeoutMs: 300000,
@@ -190,6 +197,22 @@ export function normalizeConfig(raw) {
   merged.boundSideChat = String(merged.boundSideChat ?? DEFAULT_CONFIG.boundSideChat).trim() || DEFAULT_CONFIG.boundSideChat;
   merged.strictSideChat = Boolean(merged.strictSideChat);
   merged.boundThreadPaths = normalizeBoundThreadPaths(merged.boundThreadPaths);
+
+  if (!isPlainObject(merged.museDesktop)) {
+    merged.museDesktop = cloneJson(DEFAULT_CONFIG.museDesktop);
+  }
+  merged.museDesktop.enabled = Boolean(merged.museDesktop.enabled);
+  const cdpPortNum = Number(merged.museDesktop.cdpPort);
+  merged.museDesktop.cdpPort =
+    Number.isInteger(cdpPortNum) && cdpPortNum >= 1024 && cdpPortNum <= 65535
+      ? cdpPortNum
+      : DEFAULT_CONFIG.museDesktop.cdpPort;
+  merged.museDesktop.pollIntervalMs = Math.max(
+    500,
+    Number(merged.museDesktop.pollIntervalMs) || DEFAULT_CONFIG.museDesktop.pollIntervalMs
+  );
+  merged.museDesktop.autoSwitchSideChat = Boolean(merged.museDesktop.autoSwitchSideChat);
+  merged.museDesktop.preferOverExtension = Boolean(merged.museDesktop.preferOverExtension);
 
   merged.forward.maxRounds = Math.max(1, Math.min(50, Number(merged.forward.maxRounds) || DEFAULT_CONFIG.forward.maxRounds));
   merged.forward.perTurnTimeoutMs = Math.max(1000, Number(merged.forward.perTurnTimeoutMs) || DEFAULT_CONFIG.forward.perTurnTimeoutMs);
