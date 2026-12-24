@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20%C2%B7%20Edge%20%C2%B7%20Antigravity-0078D4?style=flat-square&logo=windows" alt="Platform" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D%2022%20LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/Release-v3.0.1-6366F1?style=flat-square" alt="Release v3.0.1" />
+    <img src="https://img.shields.io/badge/Release-v3.0.2-6366F1?style=flat-square" alt="Release v3.0.2" />
     <img src="https://img.shields.io/badge/UI-SEP--1865%20MCP%20Apps-EC4899?style=flat-square" alt="SEP-1865 MCP Apps" />
     <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License MIT" />
   </p>
@@ -20,7 +20,7 @@
 | 模块 | 核心能力 |
 | :--- | :--- |
 | **🖥️ 原生桌面融合三视图 (MCP Apps)** | 深度集成进 Google Antigravity 桌面版（SEP-1865）：右侧 **「Muse 协同」** 辅助面板（36px 7 态粒子球 + 实时双向对话气泡 + 快捷输入 + 一键急停/新对话）、左侧 **「Muse 协同大盘」**（4 格 KPI + 7 天趋势图 + 日志时间线 + DOM 校准与参数配置）与聊天气泡 **内联任务卡片**。 |
-| **🤖 原生 `@muse` 子代理正向闭环** | 在 Antigravity 内直接调度 `@muse` 或 `muse_ask` 将编码、评审、写文档任务派发给已登录的 Muse（希尔薇），自动判定 `[AGY-DONE]` 与流式静默完成、提取代码块并本地验证；服务端硬强制 `maxRounds`（默认 5）、单轮/总超时、冷却与全局 **Kill Switch**。 |
+| **🤖 原生 `@muse` 子代理正向闭环** | 在 Antigravity 内直接调度 `@muse` 或 `muse_ask` 将编码、评审、写文档任务派发给已登录的 Meta Muse，自动判定 `[AGY-DONE]` 与流式静默完成、提取代码块并本地验证；服务端硬强制 `maxRounds`（默认 5）、单轮/总超时、冷却与全局 **Kill Switch**。 |
 | **📱 手机/网页反向控制可见桌面对话** | 在手机端 Muse App 或 PC Edge 的 **`AGY-Bridge`** 旁聊中发送 `/agy <任务>`（支持中文无空格如 `/agy计算4545/8787`），或自然语言触发流式 ```` ```agy-cmd ````。6 层旁聊检测（含顶栏精确切换器 `[data-testid="hatch-chat-switcher-trigger"]`、折叠侧栏 URL 自动学习绑定与中文日期剥离）确保**折叠左侧栏也 100% 在线**；扩展图标实时绿标 **`ON`** / 告警 **`!`**。 |
 | **🛡️ 4 层防回声、零丢包与僵尸自愈** | 出站 SHA-256 指纹 + `[AGY-*]` 前缀屏蔽 + Quiescent Hydration Barrier + 持久化 `seenTriggerIds`；MV3 Service Worker `pendingOutbox` 断连队列、20s 心跳保活、失败触发器自动回滚重试、以及 Daemon / Sidecar / Edge 三端僵尸 WebSocket 心跳剔除自愈。 |
 | **🔐 零凭据本机安全边界** | 仅监听 `127.0.0.1:18790` 回环，全接口强制随机 256-bit Bearer Token 与 CSRF 校验；**绝不读取、传输或存储** Muse 账号密码、Cookie 或 2FA；Sidecar 的 `ANTIGRAVITY_CSRF_TOKEN` 绝不出进程；反向任务严格校验 `allowedWorkspaces` 目录白名单。 |
@@ -51,7 +51,7 @@ flowchart LR
     MuseWeb["https://muse.ai/ 专用旁聊 AGY-Bridge"]
   end
 
-  Phone["手机端 Muse App (希尔薇)"]
+  Phone["手机端 Muse App"]
 
   Sub --> MCP
   Pane <-->|"app-only 零 Token 轮询"| MCP
@@ -113,7 +113,7 @@ irm https://raw.githubusercontent.com/kaite0481/antigravity-muse-bridge/main/scr
 
 **方式 B2 — 下载便携 ZIP 双击部署（纯鼠标 · 零命令行）**：
 
-1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.0.1-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
+1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.0.2-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
 2. **双击根目录的 `一键部署到新电脑.bat`**（自动装 Node 22+、装插件、启服务、生成 `local-pair.json`、复制 `extension` 路径并打开 Edge）。
 3. **如需启用 Muse 桌面版直连（零 Edge）**：在独立终端运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\enable-muse-desktop-cdp.ps1`（会弹 1 次 UAC 授权，自动重启并校验 `127.0.0.1:9229`）。
 
@@ -158,7 +158,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-new-pc.ps1
 
 ---
 
-## 💬 日常指令与希尔薇自然语言协议
+## 💬 日常指令与 Muse 自然语言协议
 
 ### 1. 手机端 / 电脑网页端直接指令（在 `AGY-Bridge` 旁聊发送）
 - `/agy <任务描述>`（或中文直连 `/agy计算4545/8787`）：立即唤醒电脑 Antigravity 执行
@@ -166,8 +166,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-new-pc.ps1
 - `/agy cwd="D:\Projects\app" mode=plan <任务>`：指定白名单内工作目录与只读计划模式
 - `/agy status` / `/agy stop` / `/agy reset`：秒查状态 / 紧急中止 / 重置锁与会话上下文
 
-### 2. 发给希尔薇一次开启「自然语言远程派活」
-在「Muse 协同大盘 → 双模型对话」可一键复制，也可直接把下面这段发给 `AGY-Bridge` 里的希尔薇一次：
+### 2. 发给 Muse 一次开启「自然语言远程派活」
+在「Muse 协同大盘 → 双模型对话」可一键复制，也可直接把下面这段发给 `AGY-Bridge` 里的 Muse 一次：
 
 ```text
 【系统协作协议：本机 Antigravity 远程代理】
@@ -204,7 +204,7 @@ antigravity-muse-bridge/
 ├── dashboard/               # 轻量级备用本地 Web 控制台 (http://127.0.0.1:18790/)
 ├── installer/               # 独立 Windows GUI/CLI 安装器 C# 源码与清单 (asInvoker + Per-Monitor V2 DPI)
 ├── scripts/                 # enable/disable-muse-desktop-cdp.ps1、build-installer.ps1、1 行在线安装、工具箱与体检脚本
-├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（48 项测试 + GitHub Actions CI）
+├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（49 项测试 + GitHub Actions CI）
 ├── assets/                  # 高清 Logo、脱敏界面预览图与微信打赏二维码
 ├── 一键部署到新电脑.bat       # 双击全自动安装（自动装 Node 22 / 插件 / 自启 / 免密配对 / 复制扩展路径 / 开 Edge）
 ├── 管理工具箱.bat             # 双击打开 1~9 中文交互菜单（加工作区 / 体检 / 启停 / 复制 Token / 卸载）

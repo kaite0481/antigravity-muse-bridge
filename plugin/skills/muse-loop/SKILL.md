@@ -3,7 +3,7 @@ name: muse-loop
 description: >-
   Run a safe, verified, bounded autonomous loop delegating coding, writing, or
   refactoring tasks from Antigravity Desktop to the user's logged-in Meta Muse
-  agent (希尔薇) via the local Muse Bridge MCP Apps & tools (`muse_sidebar`,
+  agent via the local Muse Bridge MCP Apps & tools (`muse_sidebar`,
   `muse_dashboard`, `muse_ask`, `@muse` subagent). Use whenever the user asks
   Antigravity to collaborate with Muse, open the Muse monitor, or iterate with
   Muse until local verification passes.

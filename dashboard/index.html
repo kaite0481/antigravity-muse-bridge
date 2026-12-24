@@ -261,7 +261,7 @@
               <div class="card-header">
                 <div>
                   <h2>⚡ 反向任务队列与执行历史 (`agy.exe`)</h2>
-                  <p class="card-desc">Goal 2: 来自手机 Muse `/agy`、希尔薇 `agy-cmd` 或 API 的本机执行任务</p>
+                  <p class="card-desc">Goal 2: 来自手机 / 桌面 Muse `/agy`、`agy-cmd` 或 API 的本机执行任务</p>
                 </div>
                 <button type="button" id="btn-refresh-reverse" class="btn btn-sm btn-ghost">刷新</button>
               </div>
@@ -332,7 +332,7 @@
               <div class="card-header">
                 <div>
                   <h2>📱 Muse 快捷指令与系统提示词模板</h2>
-                  <p class="card-desc">在手机 Muse App 或电脑 Edge 网页端 `AGY-Bridge` 旁聊中均适用以下指令与「希尔薇」自动调度协议</p>
+                  <p class="card-desc">在手机 Muse App 或桌面端 / 网页端 `AGY-Bridge` 旁聊中均适用以下指令与 Muse 自动调度协议</p>
                 </div>
               </div>
               <div class="card-body form-stack">
@@ -358,7 +358,7 @@
 
                 <div class="template-block">
                   <div class="template-header">
-                    <strong>2. 发给「希尔薇」的 `agy-cmd` 协议提示词（自然语言指挥电脑）</strong>
+                    <strong>2. 发给 Muse 的 `agy-cmd` 协议提示词（自然语言指挥电脑）</strong>
                     <button type="button" class="btn btn-sm btn-secondary copy-template-btn" data-target="tpl-silvia-prompt">
                       📋 一键复制
                     </button>
@@ -407,6 +407,10 @@
               </div>
             </div>
 
+            <details id="dom-calibration-details">
+              <summary style="cursor:pointer;padding:12px 16px;font-weight:600;font-size:13px;color:var(--text-muted);">
+                ▸ 高级 / 故障排查：展开 DOM 选择器表单（平时留空即可）
+              </summary>
             <form id="form-selectors" class="card-body form-stack">
               <div class="form-row">
                 <div class="form-group">
@@ -457,6 +461,7 @@
                 <button type="button" id="btn-reload-selectors" class="btn btn-ghost">重新加载</button>
               </div>
             </form>
+            </details>
           </article>
 
           <!-- Right: DOM Snapshot & Suggested Selectors -->
@@ -561,7 +566,7 @@
                 </label>
                 <label class="checkbox-label">
                   <input type="checkbox" id="cfg-rev-allowMuseDelegated" />
-                  <span>允许希尔薇 `agy-cmd` 委派 (`allowMuseDelegated`)</span>
+                  <span>允许 Muse `agy-cmd` 委派 (`allowMuseDelegated`)</span>
                 </label>
               </div>
 

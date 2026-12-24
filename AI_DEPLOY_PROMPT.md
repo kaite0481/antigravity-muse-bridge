@@ -99,9 +99,9 @@ node "<ROOT>\scripts\muse-ctl.mjs" token
 | 验收项 | 操作方式 | 通过标准 |
 | :--- | :--- | :--- |
 | **1. 桌面端原生监控面板** | 在 Antigravity 桌面版右侧 `+` 打开 **「Muse 协同」**，左侧栏打开 **「Muse 协同大盘」** | 显示 Frosted Graphite 界面、7 态粒子球、Edge 扩展绿色已连接、`AGY-Bridge` 匹配、`Desktop Relay` 已连接、`activeBackend: desktop` |
-| **2. 正向派活（Antigravity → Muse）** | 在 Antigravity 里说“用 `muse` 子代理（或 `muse_ask`）让希尔薇写一个快速排序函数” | 聊天内渲染交互卡片，右侧「Muse 协同」实时出现双向对话气泡，几秒后自动命中 `[AGY-DONE]` 返回完整代码 |
+| **2. 正向派活（Antigravity → Muse）** | 在 Antigravity 里说“用 `muse` 子代理（或 `muse_ask`）让 Muse 写一个快速排序函数” | 聊天内渲染交互卡片，右侧「Muse 协同」实时出现双向对话气泡，几秒后自动命中 `[AGY-DONE]` 返回完整代码 |
 | **3. 反向控制（手机/网页 Muse → 桌面版 Antigravity）** | 在手机或 Edge 的 `AGY-Bridge` 里发 `/agy 列出 Downloads 目录下有哪些文件夹` | **Antigravity 桌面版左侧 `Conversations` 栏立即出现 `[Muse] 列出 Downloads...` 可见对话**，执行完自动往 `AGY-Bridge` 回传 `[AGY-RESULT]`（手机同步看到） |
-| **4. 重复指令 & 防抢跑** | 连续发两次相同的 `/agy status` | 两次都立刻收到 `[AGY-STATUS]`，不会被吞，且希尔薇同轮不会抢跑降级 |
+| **4. 重复指令 & 防抢跑** | 连续发两次相同的 `/agy status` | 两次都立刻收到 `[AGY-STATUS]`，不会被吞，且 Muse 同轮不会抢跑降级 |
 | **5. 安全可控（急停/越界拦截）** | 点「Muse 协同」红色急停按钮，或发 `/agy cwd=C:\Windows 测试` | 急停立即锁死（`killSwitch: true`）；越界目录立即返回 403 `[AGY-ERR]` 拦截 |
 
 ---

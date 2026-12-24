@@ -136,7 +136,7 @@ test('pure JS sha256Hex matches Node crypto SHA-256 across ASCII, CJK, emoji, mu
     '',
     'hello world',
     '[AGY-TASK #1 R1/5] 请帮我重构 my-app v4.3 🚀\n```ts\nconst x = 1;\n```',
-    '希尔薇 旁聊 AGY-Bridge — 测试中文 UTF-8 哈希一致性！'
+    'Muse 旁聊 AGY-Bridge — 测试中文 UTF-8 哈希一致性！'
   ];
   for (const s of samples) {
     const expected = crypto.createHash('sha256').update(s, 'utf8').digest('hex');
@@ -177,7 +177,7 @@ test('detectSideChatState isolates 主聊天 and matches bound 旁聊 AGY-Bridge
   const mainDoc = makeEl('div', {}, [
     makeEl('a', { attrs: { 'aria-current': 'page' } }, ['主聊天'])
   ]);
-  mainDoc.title = 'Chat — 希尔薇';
+  mainDoc.title = 'Chat — Muse';
   const mainState = D.detectSideChatState(mainDoc, { pathname: '/', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
   assert.equal(mainState.isMainChat, true);
   assert.equal(mainState.sideChatMatched, false);
@@ -185,7 +185,7 @@ test('detectSideChatState isolates 主聊天 and matches bound 旁聊 AGY-Bridge
   const sideDoc = makeEl('div', {}, [
     makeEl('a', { attrs: { 'aria-current': 'page' } }, ['AGY-Bridge'])
   ]);
-  sideDoc.title = 'Chat — 希尔薇';
+  sideDoc.title = 'Chat — Muse';
   const sideState = D.detectSideChatState(sideDoc, { pathname: '/chat/side-1', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
   assert.equal(sideState.isMainChat, false);
   assert.equal(sideState.sideChatMatched, true);
@@ -476,7 +476,7 @@ test('#39 Live muse.ai DOM regression: UUID user/assistant roles, "你：\\n" pr
     makeEl('div', {}, [inputEl]),
     makeEl('aside', {}, [falseSidebarBtn])
   ]);
-  pageIdle.title = 'Chat — 希尔薇';
+  pageIdle.title = 'Chat — Muse';
 
   // Verify message list extraction & role classification
   const { items } = D.findMessageListAndItems(pageIdle);
@@ -819,7 +819,7 @@ test('Collapsed sidebar sideChat detection (top_bar, href_match, bound_thread_ur
       makeEl('div', { attrs: { id: 'msg-1' } }, ['请记住 AGY-Bridge 这个名字'])
     ])
   ]);
-  topBarDoc.title = '聊天 — 希尔薇';
+  topBarDoc.title = '聊天 — Muse';
   const topState = D.detectSideChatState(
     topBarDoc,
     { pathname: '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86', hash: '', search: '' },
@@ -836,7 +836,7 @@ test('Collapsed sidebar sideChat detection (top_bar, href_match, bound_thread_ur
       makeEl('div', { attrs: { id: 'msg-x' }, rect: { left: 150, top: 40, width: 300, height: 30 } }, ['AGY-Bridge'])
     ])
   ]);
-  logMentionDoc.title = '聊天 — 希尔薇';
+  logMentionDoc.title = '聊天 — Muse';
   const logMentionState = D.detectSideChatState(
     logMentionDoc,
     { pathname: '/', hash: '', search: '' },
@@ -852,7 +852,7 @@ test('Collapsed sidebar sideChat detection (top_bar, href_match, bound_thread_ur
     ]),
     makeEl('div', { attrs: { role: 'log' } }, [])
   ]);
-  hrefDoc.title = '聊天 — 希尔薇';
+  hrefDoc.title = '聊天 — Muse';
   const hrefState = D.detectSideChatState(
     hrefDoc,
     { pathname: '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86', hash: '', search: '' },
@@ -866,7 +866,7 @@ test('Collapsed sidebar sideChat detection (top_bar, href_match, bound_thread_ur
   const fallbackDoc = makeEl('div', {}, [
     makeEl('div', { attrs: { role: 'log' } }, [])
   ]);
-  fallbackDoc.title = '聊天 — 希尔薇';
+  fallbackDoc.title = '聊天 — Muse';
   const cfgWithBoundPath = {
     boundSideChat: 'AGY-Bridge',
     boundThreadPaths: { 'agy-bridge': '/thread/4f05e2e3-d6d8-40fb-82f8-95a26f0e9e86' }
@@ -929,7 +929,7 @@ test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallo
     {
       id: 'assistant-msg-stream-001',
       role: 'assistant',
-      content: '```agy-cmd\n{\n  "action": "run",\n  "prompt": "希尔薇正在打招呼'
+      content: '```agy-cmd\n{\n  "action": "run",\n  "prompt": "Muse正在打招呼'
     }
   ];
   assert.deepEqual(
@@ -950,7 +950,7 @@ test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallo
     {
       id: 'assistant-msg-stream-001',
       role: 'assistant',
-      content: '```agy-cmd\n{\n  "action": "run",\n  "prompt": "希尔薇来打个招呼！"\n}\n```'
+      content: '```agy-cmd\n{\n  "action": "run",\n  "prompt": "Muse来打个招呼！"\n}\n```'
     }
   ];
   const trig2 = P.detectReverseTriggers(streamTick2, {
@@ -962,7 +962,7 @@ test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallo
   });
   assert.equal(trig2.length, 1);
   assert.equal(trig2[0].source, 'extension_muse');
-  assert.equal(trig2[0].prompt, '希尔薇来打个招呼！');
+  assert.equal(trig2[0].prompt, 'Muse来打个招呼！');
 
   // Tick 3: re-evaluating same message must NOT duplicate
   assert.deepEqual(
@@ -983,7 +983,7 @@ test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallo
       id: 'assistant-msg-stream-001',
       role: 'assistant',
       content:
-        '```agy-cmd\n{\n  "action": "run",\n  "prompt": "希尔薇来打个招呼！"\n}\n```\n\n' +
+        '```agy-cmd\n{\n  "action": "run",\n  "prompt": "Muse来打个招呼！"\n}\n```\n\n' +
         '```agy-cmd\n{\n  "action": "run",\n  "prompt": "第二条任务"\n}\n```'
     }
   ];
@@ -1037,7 +1037,7 @@ test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallo
       makeEl('span', { className: 'sr-only' }, ['打开聊天和旁聊'])
     ])
   ]);
-  switcherSideDoc.title = '聊天 — 希尔薇';
+  switcherSideDoc.title = '聊天 — Muse';
   const swSide = D.detectSideChatState(switcherSideDoc, { pathname: '/thread/abc', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
   assert.equal(swSide.sideChatName, 'AGY-Bridge');
   assert.equal(swSide.sideChatMatched, true);
@@ -1049,7 +1049,7 @@ test('Streaming agy-cmd in same assistant DOM ID with isBusy=false is NOT swallo
       makeEl('span', { className: 'sr-only' }, ['打开聊天和旁聊'])
     ])
   ]);
-  switcherMainDoc.title = '聊天 — 希尔薇';
+  switcherMainDoc.title = '聊天 — Muse';
   const swMain = D.detectSideChatState(switcherMainDoc, { pathname: '/', hash: '', search: '' }, { boundSideChat: 'AGY-Bridge' });
   assert.equal(swMain.sideChatName, '主聊天');
   assert.equal(swMain.isMainChat, true);
@@ -1065,9 +1065,33 @@ test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore i
   assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '3.0.1');
+  assert.equal(manifest.version, '3.0.2');
   assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
   assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
+});
+
+test('dom-engine identifies and strips default Muse and arbitrary custom persona sr-only prefixes', () => {
+  const mkBubble = (prefix, body) =>
+    makeEl('div', { className: 'msg-item' }, [
+      makeEl('span', { className: 'sr-only' }, [prefix]),
+      makeEl('p', {}, [body])
+    ]);
+
+  const museOut = D.extractElementMarkdown(mkBubble('Muse：', '已收到任务。'));
+  assert.equal(museOut.detectedSpeakerRole, 'assistant');
+  assert.equal(museOut.markdown, '已收到任务。');
+
+  const customOut = D.extractElementMarkdown(mkBubble('Nova：', '自定义 Agent 名称兼容测试。'));
+  assert.equal(customOut.detectedSpeakerRole, 'assistant');
+  assert.equal(customOut.markdown, '自定义 Agent 名称兼容测试。');
+
+  const userZhOut = D.extractElementMarkdown(mkBubble('你：', '/agy status'));
+  assert.equal(userZhOut.detectedSpeakerRole, 'user');
+  assert.equal(userZhOut.markdown, '/agy status');
+
+  const userEnOut = D.extractElementMarkdown(mkBubble('You:', '/agy help'));
+  assert.equal(userEnOut.detectedSpeakerRole, 'user');
+  assert.equal(userEnOut.markdown, '/agy help');
 });
 
 

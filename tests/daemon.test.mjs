@@ -367,7 +367,7 @@ describe('Bridge Daemon: Auth, Bootstrap CSRF, Static & WS Handshake', () => {
         extensionId: 'abcdefghijklmnop',
         tabId: 42,
         url: 'https://muse.ai/chat/side-1',
-        title: 'Chat — 希尔薇',
+        title: 'Chat — Muse',
         sideChatName: 'AGY-Bridge',
         sideChatMatched: true,
         calibrated: false,
@@ -1008,7 +1008,7 @@ describe('Bridge Daemon: Cross-Component Seam Regressions (#25)', () => {
         tabState: {
           tabId: 99,
           url: 'https://muse.ai/chat/side-99',
-          title: 'Chat — 希尔薇',
+          title: 'Chat — Muse',
           sideChatName: 'AGY-Bridge',
           sideChatMatched: true,
           calibrated: true,

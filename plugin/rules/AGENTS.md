@@ -4,7 +4,7 @@
 
 ## When to Delegate to Muse (`@muse` / `muse_ask`)
 
-- **Delegate** when the user explicitly asks to collaborate with Muse (希尔薇), ask Muse for a second opinion, draft/refactor/review with Muse, run a verified multi-round Antigravity ↔ Muse loop, or check Muse chat history/status.
+- **Delegate** when the user explicitly asks to collaborate with Muse, ask Muse for a second opinion, draft/refactor/review with Muse, run a verified multi-round Antigravity ↔ Muse loop, or check Muse chat history/status.
 - **Keep local in Antigravity** for trivial single-file edits, direct shell commands, or tasks that do not request Muse involvement.
 
 ## Live Visibility & Native UI

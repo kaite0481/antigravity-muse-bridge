@@ -2,6 +2,18 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.0.2] - 2026-12-24
+
+### Fixed
+- **Generic Meta Muse Naming & Custom Agent Persona Recognition (`extension/dom-engine.js`)**:
+  - Removed a hardcoded personal custom agent name from all source files, UI strings, plugin manifests, docs, and tests; standardized on official **Meta Muse** / **Muse**.
+  - Upgraded `<span class="sr-only">` speaker-prefix detection in `dom-engine.js` with a generic `^[^：:\r\n]{1,32}\s*[：:]\s*$` matcher so default `Muse：`, `Assistant:`, and any user's custom persona name are accurately recognized and stripped as `assistant` (while keeping `你：`/`You:` as `user`).
+  - Added regression unit test in `tests/extension-logic.test.mjs` (49/49 tests).
+
+### Changed
+- **Default-Collapsed DOM Calibration Drawer (`ui/src/dashboard.ts`, `ui/src/i18n.ts`, `dashboard/index.html`)**:
+  - Moved Safety & Runtime Config first in the System Control tab and wrapped 「DOM 校准与探测」 in a default-collapsed `<details>` drawer labeled **高级 / 故障排查**, keeping all calibration controls available without cluttering daily use.
+
 ## [3.0.1] - 2026-12-24
 
 ### Fixed

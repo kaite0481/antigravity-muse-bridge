@@ -2,7 +2,7 @@
  * Global Dashboard (`dashboard.html` — "Muse 协同大盘") native MCP App.
  * Frosted Graphite Bento layout with 4 tabs:
  * 1. Overview (4 KPIs, 40px ParticleOrb Hero, 7-day chart, 4-node health)
- * 2. Live Chat (Full-height Antigravity <-> Muse 希尔薇 split chat + composer + prompt templates)
+ * 2. Live Chat (Full-height Antigravity <-> Meta Muse split chat + composer + prompt templates)
  * 3. Timeline & Logs (Unified forward/reverse timeline + audit logs)
  * 4. Controls & Config (Kill Switch / Abort / Reset, DOM Calibration, Safety & Backend Config)
  */
@@ -149,6 +149,16 @@ body { padding: clamp(10px, 2vw, 18px); }
 .field-label { display: grid; gap: 4px; font-size: 11.5px; color: var(--fg-muted); font-weight: 600; }
 .check-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-text); cursor: pointer; }
 .pre-scroll { max-height: 240px; overflow: auto; }
+.dom-collapsible { align-self: start; }
+.dom-collapsible > summary {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.dom-collapsible > summary::-webkit-details-marker { display: none; }
+.dom-chevron { color: var(--fg-muted); font-size: 12px; transition: transform 160ms ease; display: inline-block; }
+.dom-collapsible[open] .dom-chevron { transform: rotate(90deg); }
+.dom-body { display: grid; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--fg-border); }
+.dom-hint { margin: 0; font-size: 11.5px; color: var(--fg-muted); line-height: 1.45; }
 
 @container (max-width: 760px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -180,6 +190,7 @@ let domSnapshotResult: { snapshot?: unknown; suggestedSelectors?: Record<string,
 let lastChatSig = "";
 let configFormInitialized = false;
 let selectorsFormInitialized = false;
+let domDetailsOpen = false;
 
 const SILVIA_PROMPT_TEMPLATE = `【系统协作协议：本机 Antigravity 远程代理】
 你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 AGY-Bridge 旁聊生效）。
@@ -393,32 +404,6 @@ function mountShell(): void {
         <div class="ctrl-grid">
           <article class="fg-shell section">
             <div class="section-head">
-              <span class="section-title">${ICONS.target}<span>${escapeHtml(t("domTitle"))}</span></span>
-              <div class="controls">
-                <button type="button" class="btn btn-primary btn-xs" id="dom-inspect-btn">${escapeHtml(t("domInspect"))}</button>
-                <button type="button" class="btn btn-xs" id="dom-picker-btn">${escapeHtml(t("domPicker"))}</button>
-              </div>
-            </div>
-            <div class="form-grid" id="dom-form">
-              <div class="form-row-2">
-                <label class="field-label">input<input class="field-input mono" id="dsel-input" /></label>
-                <label class="field-label">sendButton<input class="field-input mono" id="dsel-sendButton" /></label>
-                <label class="field-label">messageList<input class="field-input mono" id="dsel-messageList" /></label>
-                <label class="field-label">messageItem<input class="field-input mono" id="dsel-messageItem" /></label>
-                <label class="field-label">stopButton<input class="field-input mono" id="dsel-stopButton" /></label>
-                <label class="field-label">sideChatTitle<input class="field-input mono" id="dsel-sideChatTitle" /></label>
-              </div>
-              <div class="controls">
-                <button type="button" class="btn btn-primary" id="dom-save-btn">${escapeHtml(t("domSave"))}</button>
-                <button type="button" class="btn" id="dom-apply-btn" hidden>${escapeHtml(t("domApplySuggested"))}</button>
-              </div>
-              <div class="field-label">${escapeHtml(t("domSnapshotLabel"))}</div>
-              <pre class="detail-pre pre-scroll" id="dom-snap-pre">${escapeHtml(t("domNoSnapshot"))}</pre>
-            </div>
-          </article>
-
-          <article class="fg-shell section">
-            <div class="section-head">
               <span class="section-title">${ICONS.sliders}<span>${escapeHtml(t("configTitle"))}</span></span>
               <button type="button" class="btn btn-primary btn-xs" id="cfg-save-btn">${escapeHtml(t("configSave"))}</button>
             </div>
@@ -448,6 +433,36 @@ function mountShell(): void {
               <label class="field-label">${escapeHtml(t("cfgAllowedWorkspaces"))}<textarea class="field-textarea mono" rows="3" id="dcfg-allowedWorkspaces"></textarea></label>
             </div>
           </article>
+
+          <details class="fg-shell section dom-collapsible" id="dom-details" ${domDetailsOpen ? "open" : ""}>
+            <summary>
+              <span class="section-title">${ICONS.target}<span>${escapeHtml(t("domTitle"))}</span><span class="pill">${escapeHtml(t("domAdvancedBadge"))}</span></span>
+              <span class="dom-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="dom-body">
+              <p class="dom-hint">${escapeHtml(t("domAdvancedHint"))}</p>
+              <div class="controls">
+                <button type="button" class="btn btn-primary btn-xs" id="dom-inspect-btn">${escapeHtml(t("domInspect"))}</button>
+                <button type="button" class="btn btn-xs" id="dom-picker-btn">${escapeHtml(t("domPicker"))}</button>
+              </div>
+              <div class="form-grid" id="dom-form">
+                <div class="form-row-2">
+                  <label class="field-label">input<input class="field-input mono" id="dsel-input" /></label>
+                  <label class="field-label">sendButton<input class="field-input mono" id="dsel-sendButton" /></label>
+                  <label class="field-label">messageList<input class="field-input mono" id="dsel-messageList" /></label>
+                  <label class="field-label">messageItem<input class="field-input mono" id="dsel-messageItem" /></label>
+                  <label class="field-label">stopButton<input class="field-input mono" id="dsel-stopButton" /></label>
+                  <label class="field-label">sideChatTitle<input class="field-input mono" id="dsel-sideChatTitle" /></label>
+                </div>
+                <div class="controls">
+                  <button type="button" class="btn btn-primary" id="dom-save-btn">${escapeHtml(t("domSave"))}</button>
+                  <button type="button" class="btn" id="dom-apply-btn" hidden>${escapeHtml(t("domApplySuggested"))}</button>
+                </div>
+                <div class="field-label">${escapeHtml(t("domSnapshotLabel"))}</div>
+                <pre class="detail-pre pre-scroll" id="dom-snap-pre">${escapeHtml(t("domNoSnapshot"))}</pre>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
     </div>
@@ -468,6 +483,9 @@ function mountShell(): void {
   document.getElementById("tl-search")?.addEventListener("input", (e) => {
     searchQuery = (e.target as HTMLInputElement).value.trim();
     renderTimelineAndLogs();
+  });
+  document.getElementById("dom-details")?.addEventListener("toggle", (e) => {
+    domDetailsOpen = (e.currentTarget as HTMLDetailsElement).open;
   });
 
   renderAll(true);

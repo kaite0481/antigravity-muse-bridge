@@ -23,9 +23,10 @@
   const MAIN_CHAT_LABEL_RE = /^(主聊天|main\s*chat)$/i;
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const ASSISTANT_MSG_ID_RE = /^assistant-msg-/i;
-  const SPEAKER_PREFIX_RE = /^(?:你|You|希尔薇|Assistant)\s*[：:]\s*/i;
+  const SPEAKER_PREFIX_RE = /^(?:你|You|Muse|Assistant)\s*[：:]\s*/i;
   const USER_SPEAKER_PREFIX_RE = /^(?:你|You)\s*[：:]/i;
-  const ASSISTANT_SPEAKER_PREFIX_RE = /^(?:希尔薇|Assistant)\s*[：:]/i;
+  const ASSISTANT_SPEAKER_PREFIX_RE = /^(?:Muse|Assistant)\s*[：:]/i;
+  const GENERIC_SR_SPEAKER_RE = /^[^：:\r\n]{1,32}\s*[：:]\s*$/;
   const SR_ONLY_CLASS_RE = /(?:^|\s)(?:sr-only|visually-hidden|screen-reader-only)(?:\s|$)/i;
   const RELATIVE_TIME_SUFFIX_RE = /(?:\s*(?:\d+\s*(?:ms|s|m|h|d|w|秒前?|分钟前?|分|小时前?|时|天前?|周前?)|(?:\d{4}年)?\d{1,2}月\d{1,2}日?|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}|刚刚|刚才|昨天|前天|今天|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}:\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}))+$/i;
   const THREAD_PATH_RE = /^\/(?:thread|chat)\/[^/\s?#]+$/i;
@@ -270,7 +271,7 @@
           detectedSpeakerRole = detectedSpeakerRole || 'user';
           return '';
         }
-        if (ASSISTANT_SPEAKER_PREFIX_RE.test(srText)) {
+        if (ASSISTANT_SPEAKER_PREFIX_RE.test(srText) || GENERIC_SR_SPEAKER_RE.test(srText)) {
           detectedSpeakerRole = detectedSpeakerRole || 'assistant';
           return '';
         }
