@@ -14,7 +14,9 @@ token
 # Build / release outputs
 release-artifacts/
 dist-release/
+installer/build/
 *.zip
+*.exe
 
 # OS & editor artifacts
 .DS_Store

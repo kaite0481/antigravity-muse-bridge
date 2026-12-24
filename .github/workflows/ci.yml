@@ -54,3 +54,16 @@ jobs:
 
       - name: Run full automated test suite
         run: npm.cmd test
+
+      - name: Build standalone Windows installer (.exe) and self-test
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -OutputDir dist-release
+          $exe = Join-Path 'dist-release' 'antigravity-muse-bridge-installer.exe'
+          if (-not (Test-Path $exe)) { throw "Missing built installer: $exe" }
+          $verLog = Join-Path $env:RUNNER_TEMP 'installer-ver.log'
+          $guiLog = Join-Path $env:RUNNER_TEMP 'installer-gui.log'
+          $p1 = Start-Process -FilePath $exe -ArgumentList @('--version', '--log-file', $verLog) -Wait -PassThru -NoNewWindow
+          if ($p1.ExitCode -ne 0) { throw "Installer --version failed: $($p1.ExitCode)" }
+          $p2 = Start-Process -FilePath $exe -ArgumentList @('--self-test-gui', '--log-file', $guiLog) -Wait -PassThru -NoNewWindow
+          if ($p2.ExitCode -ne 0) { throw "Installer --self-test-gui failed: $($p2.ExitCode)" }

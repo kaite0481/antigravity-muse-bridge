@@ -1209,7 +1209,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, '2.1.0');
+    assert.equal(manifest.version, '2.2.0');
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);
     assert.ok(Array.isArray(manifest.suggestedPrompts));
@@ -1286,4 +1286,42 @@ test('Windows .bat launchers are pure ASCII+CRLF and Chinese PS1 scripts carry U
     assert.ok(webBuf[i] < 128, `non-ASCII byte 0x${webBuf[i].toString(16)} in scripts/web-install.ps1 at offset ${i}`);
   }
   assert.equal(/(?<!\r)\n/.test(webBuf.toString('ascii')), false, 'bare LF found in scripts/web-install.ps1');
+});
+
+test('Standalone Windows installer source, manifest, build script, and version sync', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
+  const csPath = path.join(PROJECT_ROOT, 'installer', 'MuseBridgeInstaller.cs');
+  const manifestPath = path.join(PROJECT_ROOT, 'installer', 'installer.manifest');
+  const buildScriptPath = path.join(PROJECT_ROOT, 'scripts', 'build-installer.ps1');
+
+  assert.equal(fs.existsSync(csPath), true, 'missing installer/MuseBridgeInstaller.cs');
+  assert.equal(fs.existsSync(manifestPath), true, 'missing installer/installer.manifest');
+  assert.equal(fs.existsSync(buildScriptPath), true, 'missing scripts/build-installer.ps1');
+
+  const csText = fs.readFileSync(csPath, 'utf8');
+  assert.match(csText, new RegExp(`public const string Version = "${pkg.version.replace(/\./g, '\\.')}"`));
+  assert.match(csText, new RegExp(`AssemblyVersion\\("${pkg.version.replace(/\./g, '\\.')}\\.0"\\)`));
+  assert.match(csText, new RegExp(`AssemblyFileVersion\\("${pkg.version.replace(/\./g, '\\.')}\\.0"\\)`));
+  assert.match(csText, /--install/);
+  assert.match(csText, /--uninstall/);
+  assert.match(csText, /--status/);
+  assert.match(csText, /--version/);
+  assert.match(csText, /--self-test-gui/);
+  assert.match(csText, /local-pair\.json/);
+  assert.doesNotMatch(csText, /F:\\反重力|kaite0481\\Downloads/i, 'installer must not hardcode personal workspace paths');
+
+  const manifestText = fs.readFileSync(manifestPath, 'utf8');
+  assert.match(manifestText, /level="asInvoker"/);
+  assert.match(manifestText, /PerMonitorV2/);
+  assert.match(manifestText, new RegExp(`version="${pkg.version.replace(/\./g, '\\.')}\\.0"`));
+
+  const buildText = fs.readFileSync(buildScriptPath, 'utf8');
+  assert.match(buildText, /csc\.exe/);
+  assert.match(buildText, /MuseBridgePayload\.zip/);
+  assert.match(buildText, /MuseBridgeLogo\.png/);
+  assert.match(buildText, /local-pair\.json/);
+  assert.match(buildText, /--self-test-gui/);
+
+  const gitignore = fs.readFileSync(path.join(PROJECT_ROOT, '.gitignore'), 'utf8');
+  assert.match(gitignore, /^\*\.exe$/m, '.gitignore must ignore *.exe binaries');
 });

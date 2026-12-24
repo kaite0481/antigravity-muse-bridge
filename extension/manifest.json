@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Antigravity ↔ Muse Bridge",
   "short_name": "AGY-Muse",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Zero-credential local bridge connecting Antigravity with your already-logged-in Muse (muse.ai) Edge session.",
   "permissions": [
     "storage",

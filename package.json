@@ -1,6 +1,6 @@
 {
   "name": "antigravity-muse-bridge",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Zero-credential local bidirectional automation bridge between Google Antigravity Desktop (native SEP-1865 MCP Apps, Plugin Subagent, Desktop Relay Sidecar) and Meta Muse (Edge MV3 Extension).",
   "license": "MIT",
   "type": "module",

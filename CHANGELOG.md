@@ -2,6 +2,22 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [2.2.0] - 2026-12-24
+
+### Added
+- **Standalone Windows GUI/CLI Installer (`installer/MuseBridgeInstaller.cs` + `installer/installer.manifest` + `scripts/build-installer.ps1`)**:
+  - Compiled natively with the built-in 64-bit Windows .NET Framework 4.8 C# compiler (`csc.exe`, strict C# 5.0, `asInvoker`, Per-Monitor V2 DPI aware, multi-size PNG-in-ICO icon generated from `assets/logo.png`).
+  - Dark Frosted-Graphite WinForms GUI featuring 4 live status cards (Node.js, Bridge Daemon, Antigravity Plugin, Autostart), custom install directory picker, autostart / open-Edge / purge-data checkboxes, progress bar, real-time log box, and 5 actions (**一键安装 / 升级修复**, **打开 Edge 加载扩展**, **添加工作区白名单**, **打开控制台**, **一键彻底卸载**).
+  - Full headless CLI automation flags: `--version`, `--status` (JSON), `--self-test-gui`, `--install` (`--install-dir`, `--skip-autostart`, `--no-browser`, `--no-auto-node`, `--quiet`, `--log-file`), and `--uninstall` (`--purge-data`).
+  - Embeds the entire clean runtime payload (source, `ui/dist/*.html`, `node_modules/ws`, strictly excluding `local-pair.json`, tokens, logs, and nested archives), auto-installs Node.js >= 22 LTS via `winget` when missing, validates the installed plugin with `agy.exe plugin validate --strict`, starts the daemon, writes UTF-8 no-BOM `extension/local-pair.json`, and copies the extension path to the Windows clipboard.
+  - Safe clean uninstall with retry-based deletion, protected-path & `.git` repo guards, and optional `--purge-data` to preserve or remove `%USERPROFILE%\.antigravity-muse-bridge`.
+- **CI Build Verification & Installer Regression Test**:
+  - Updated `.github/workflows/ci.yml` to build `antigravity-muse-bridge-installer.exe` and verify `--version` and `--self-test-gui` on `windows-latest`.
+  - Added installer metadata, `asInvoker` manifest, clean-path hygiene, and version-sync checks to `tests/agy-integration.test.mjs` (44/44 tests).
+
+### Changed
+- Updated `README.md` Quick Start to mirror standalone-installer best practices: **Option A** standalone `.exe` (with transparent Windows SmartScreen / unsigned C# / strict AV note), **Option B** zero-binary 1-line PowerShell / portable zip fallback, and **Option C** build from source, plus a clear warning not to ask Antigravity's own agent to restart itself mid-chat.
+
 ## [2.1.0] - 2026-12-17
 
 ### Added
