@@ -28,10 +28,18 @@ function folderUriToFsPath(uri) {
 /**
  * Resolve an Antigravity Desktop projectId matching `cwd` by scanning
  * `~/.gemini/config/projects/*.json`. Picks the deepest matching folder root
- * (case-insensitive on Windows), falling back to `fallbackId`.
+ * (case-insensitive on Windows), never returning hidden sidecar or
+ * `default-cli-project` IDs.
+ *
+ * Priority:
+ *   1. Deepest real user project folder matching `cwd`
+ *   2. Deepest real user project folder matching `opts.fallbackCwd`
+ *   3. `fallbackId` only if it is NOT a sidecar or `default-cli-project`
+ *   4. First real user project with workspace folders (preferring non-IDE dirs, newest mtime)
+ *   5. `null` (omit projectId rather than binding to a hidden sidecar project)
  */
-export function resolveProjectIdForCwd(cwd, projectsDir, fallbackId = null) {
-  if (!cwd || !projectsDir) return fallbackId || null;
+export function resolveProjectIdForCwd(cwd, projectsDir, fallbackId = null, opts = {}) {
+  if (!projectsDir) return fallbackId || null;
   let files;
   try {
     files = fs.readdirSync(projectsDir).filter((f) => f.endsWith('.json'));
@@ -39,36 +47,82 @@ export function resolveProjectIdForCwd(cwd, projectsDir, fallbackId = null) {
     return fallbackId || null;
   }
 
-  const targetKey = normalizePathKey(cwd);
-  let bestMatch = null;
-  let bestLength = -1;
+  const sidecarIds = new Set(['default-cli-project']);
+  const userProjects = [];
 
   for (const file of files) {
+    const fullPath = path.join(projectsDir, file);
     let parsed;
+    let mtimeMs = 0;
     try {
-      parsed = JSON.parse(fs.readFileSync(path.join(projectsDir, file), 'utf8'));
+      parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+      mtimeMs = fs.statSync(fullPath).mtimeMs || 0;
     } catch {
       continue;
     }
     if (!parsed || typeof parsed.id !== 'string' || !parsed.id) continue;
+    if (Boolean(parsed.sidecar) || parsed.id === 'default-cli-project') {
+      sidecarIds.add(parsed.id);
+      continue;
+    }
     const resources = parsed.projectResources?.resources;
-    if (!Array.isArray(resources)) continue;
+    const folders = [];
+    if (Array.isArray(resources)) {
+      for (const res of resources) {
+        const folderPath = folderUriToFsPath(res?.folderUri || res?.uri);
+        if (folderPath) folders.push(folderPath);
+      }
+    }
+    userProjects.push({
+      id: parsed.id,
+      name: String(parsed.name || ''),
+      folders,
+      mtimeMs,
+    });
+  }
 
-    for (const res of resources) {
-      const folderPath = folderUriToFsPath(res?.folderUri || res?.uri);
-      if (!folderPath) continue;
-      const rootKey = normalizePathKey(folderPath);
-      const boundary = rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep;
-      if (targetKey === rootKey || targetKey.startsWith(boundary)) {
-        if (rootKey.length > bestLength) {
-          bestLength = rootKey.length;
-          bestMatch = parsed.id;
+  const matchBestFolder = (targetCwd) => {
+    if (!targetCwd) return null;
+    const targetKey = normalizePathKey(targetCwd);
+    let bestMatch = null;
+    let bestLength = -1;
+    for (const proj of userProjects) {
+      for (const folderPath of proj.folders) {
+        const rootKey = normalizePathKey(folderPath);
+        const boundary = rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep;
+        if (targetKey === rootKey || targetKey.startsWith(boundary)) {
+          if (rootKey.length > bestLength) {
+            bestLength = rootKey.length;
+            bestMatch = proj.id;
+          }
         }
       }
     }
+    return bestMatch;
+  };
+
+  const directMatch = matchBestFolder(cwd);
+  if (directMatch) return directMatch;
+
+  const fallbackCwd = opts && typeof opts.fallbackCwd === 'string' ? opts.fallbackCwd : '';
+  const fallbackCwdMatch = matchBestFolder(fallbackCwd);
+  if (fallbackCwdMatch) return fallbackCwdMatch;
+
+  if (fallbackId && !sidecarIds.has(fallbackId)) {
+    return fallbackId;
   }
 
-  return bestMatch || fallbackId || null;
+  const withFolders = userProjects.filter((p) => p.folders.length > 0);
+  if (withFolders.length > 0) {
+    const nonIde = withFolders.filter((p) =>
+      !p.folders.some((f) => /programs[\\/]+antigravity(\s+ide)?$/i.test(f))
+    );
+    const pool = nonIde.length > 0 ? nonIde : withFolders;
+    pool.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return pool[0].id;
+  }
+
+  return null;
 }
 
 function safeParseJsonLine(line) {

@@ -2,6 +2,14 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.0.1] - 2026-12-24
+
+### Fixed
+- **Desktop Relay Hidden Sidecar Project Bug (`plugin/sidecars/desktop_relay/transcript-reader.mjs`, `relay.mjs`)**:
+  - Previously, when Muse passed a `cwd` without a matching Antigravity project JSON (for example `C:\Users\Administrator\Downloads`), `resolveProjectIdForCwd()` fell back to the sidecar's own `ANTIGRAVITY_PROJECT_ID` (`muse-bridge/desktop_relay`), creating conversations in the hidden sidecar project that could not be opened properly from the Desktop sidebar.
+  - `resolveProjectIdForCwd()` now strictly excludes projects marked with `"sidecar"` and `default-cli-project`, falls back to the bridge config's `reverse.defaultCwd` project match, then to the most recent real user workspace project (non-IDE install directory preferred), and otherwise omits `projectId`.
+  - Added regression test coverage in `tests/agy-integration.test.mjs` (48/48 tests).
+
 ## [3.0.0] - 2026-12-24
 
 ### Added

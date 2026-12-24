@@ -22,14 +22,14 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("kaite0481")]
 [assembly: AssemblyProduct("Antigravity <-> Muse Bridge")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.0.1.0")]
+[assembly: AssemblyFileVersion("3.0.1.0")]
 
 namespace AntigravityMuseBridgeInstaller
 {
     internal static class InstallerInfo
     {
-        public const string Version = "3.0.0";
+        public const string Version = "3.0.1";
         public const string RepoUrl = "https://github.com/kaite0481/antigravity-muse-bridge";
         public const string PayloadResourceName = "MuseBridgePayload.zip";
         public const string LogoResourceName = "MuseBridgeLogo.png";

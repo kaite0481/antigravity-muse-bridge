@@ -64,6 +64,18 @@ function readBridgeToken() {
   return '';
 }
 
+function readDefaultCwdFromBridgeConfig() {
+  const cfgPath = path.join(BRIDGE_HOME, 'config.json');
+  try {
+    if (!fs.existsSync(cfgPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const cwd = parsed?.reverse?.defaultCwd;
+    return typeof cwd === 'string' && cwd.trim() ? cwd.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeDesktopModel(model) {
   const m = String(model || '').trim();
   if (!m) return 'pro';
@@ -212,7 +224,9 @@ async function handleDesktopDispatch(ws, msg) {
       throw new Error('Prompt is empty');
     }
 
-    const projectId = resolveProjectIdForCwd(cwd, PROJECTS_DIR, DEFAULT_PROJECT_ID);
+    const projectId = resolveProjectIdForCwd(cwd, PROJECTS_DIR, DEFAULT_PROJECT_ID, {
+      fallbackCwd: readDefaultCwdFromBridgeConfig(),
+    });
     const effectivePrompt =
       mode === 'plan'
         ? `[只读计划模式 — 请勿修改文件或执行破坏性命令]\n${prompt}`
@@ -235,6 +249,7 @@ async function handleDesktopDispatch(ws, msg) {
       if (!newId) {
         throw new Error('CreateConversation returned no conversation.id');
       }
+      log('INFO', `Created Desktop conversation ${newId} (projectId=${projectId || '(none)'})`);
       taskState.conversationId = newId;
       emitProgress(
         'init',
@@ -429,7 +444,9 @@ async function handleDesktopNewConversation(ws, msg) {
   const payload = msg.payload || {};
   try {
     const cwd = payload.cwd || '';
-    const projectId = resolveProjectIdForCwd(cwd, PROJECTS_DIR, DEFAULT_PROJECT_ID);
+    const projectId = resolveProjectIdForCwd(cwd, PROJECTS_DIR, DEFAULT_PROJECT_ID, {
+      fallbackCwd: readDefaultCwdFromBridgeConfig(),
+    });
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
@@ -447,7 +464,7 @@ async function handleDesktopNewConversation(ws, msg) {
     if (!conversationId) {
       throw new Error('CreateConversation returned no conversation.id');
     }
-    log('INFO', `Created fresh idle Desktop conversation ${conversationId} (${title})`);
+    log('INFO', `Created fresh idle Desktop conversation ${conversationId} (${title}, projectId=${projectId || '(none)'})`);
     sendEnvelope(ws, 'relay.response', {
       replyTo: msg.id || null,
       ok: true,

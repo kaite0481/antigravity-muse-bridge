@@ -73,4 +73,4 @@
 - `installer/MuseBridgeInstaller.cs`、`installer/installer.manifest`：独立 Windows GUI/CLI 安装器与卸载器源码（暗色 Frosted-Graphite WinForms、`asInvoker`、Per-Monitor V2 DPI）
 - `dashboard/index.html`、`app.js`、`styles.css`：轻量级备用浏览器控制台（`http://127.0.0.1:18790/`）
 - `scripts/enable-muse-desktop-cdp.ps1`、`disable-muse-desktop-cdp.ps1`、`build-installer.ps1`、`web-install.ps1`、`deploy-new-pc.ps1`、`toolbox.ps1`、`install-plugin.ps1`、`install-autostart.ps1`、`uninstall-autostart.ps1`、`start-daemon.ps1`、`stop-daemon.ps1`、`doctor.ps1`、`login-agy.ps1`、`launch-daemon-hidden.vbs`、`muse-ctl.mjs`
-- `tests/daemon.test.mjs`、`tests/agy-integration.test.mjs`、`tests/extension-logic.test.mjs`、`tests/muse-desktop-cdp.test.mjs`（47 项全量自动化单测、CDP 联调与回归测试，附带 `.github/workflows/ci.yml` Windows CI 构建与自检）
+- `tests/daemon.test.mjs`、`tests/agy-integration.test.mjs`、`tests/extension-logic.test.mjs`、`tests/muse-desktop-cdp.test.mjs`（48 项全量自动化单测、CDP 联调与回归测试，附带 `.github/workflows/ci.yml` Windows CI 构建与自检）

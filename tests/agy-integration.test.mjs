@@ -1209,7 +1209,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, '3.0.0');
+    assert.equal(manifest.version, '3.0.1');
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);
     assert.ok(Array.isArray(manifest.suggestedPrompts));
@@ -1324,4 +1324,78 @@ test('Standalone Windows installer source, manifest, build script, and version s
 
   const gitignore = fs.readFileSync(path.join(PROJECT_ROOT, '.gitignore'), 'utf8');
   assert.match(gitignore, /^\*\.exe$/m, '.gitignore must ignore *.exe binaries');
+});
+
+test('resolveProjectIdForCwd never returns hidden sidecar or default-cli-project IDs', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-proj-fix-'));
+  const projectsDir = path.join(tempRoot, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  try {
+    // Hidden sidecar project + default CLI project
+    fs.writeFileSync(
+      path.join(projectsDir, 'sidecar-relay.json'),
+      JSON.stringify({
+        id: 'proj-sidecar-relay',
+        name: 'muse-bridge/desktop_relay',
+        projectResources: {},
+        sidecar: { sidecarId: 'muse-bridge/desktop_relay' },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectsDir, 'default-cli-project.json'),
+      JSON.stringify({
+        id: 'default-cli-project',
+        name: 'CLI Project',
+        projectResources: {},
+      }),
+      'utf8',
+    );
+
+    // Only sidecar projects exist -> returns null (omit projectId instead of binding to hidden sidecar)
+    assert.equal(resolveProjectIdForCwd('C:\\Users\\Demo\\Downloads', projectsDir, 'proj-sidecar-relay'), null);
+    assert.equal(resolveProjectIdForCwd('C:\\Users\\Demo\\Downloads', projectsDir, 'default-cli-project'), null);
+
+    // Add real user workspace project + Antigravity IDE install project
+    fs.writeFileSync(
+      path.join(projectsDir, 'proj-workspace.json'),
+      JSON.stringify({
+        id: 'proj-real-workspace',
+        name: 'MyWorkspace',
+        projectResources: {
+          resources: [{ folderUri: 'file:///D%3A/MyWorkspace' }],
+        },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectsDir, 'proj-ide.json'),
+      JSON.stringify({
+        id: 'proj-ide-dir',
+        name: 'Antigravity IDE',
+        projectResources: {
+          resources: [{ folderUri: 'file:///C%3A/Users/Demo/AppData/Local/Programs/Antigravity%20IDE' }],
+        },
+      }),
+      'utf8',
+    );
+
+    // Unmatched cwd + matching fallbackCwd -> picks fallbackCwd's real project
+    assert.equal(
+      resolveProjectIdForCwd('C:\\Users\\Demo\\Downloads', projectsDir, 'proj-sidecar-relay', {
+        fallbackCwd: 'D:\\MyWorkspace',
+      }),
+      'proj-real-workspace',
+    );
+
+    // Unmatched cwd + unmatched fallbackCwd + sidecar fallbackId -> picks real non-IDE workspace project
+    assert.equal(
+      resolveProjectIdForCwd('C:\\Users\\Demo\\Downloads', projectsDir, 'proj-sidecar-relay', {
+        fallbackCwd: 'E:\\NonExistent',
+      }),
+      'proj-real-workspace',
+    );
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
