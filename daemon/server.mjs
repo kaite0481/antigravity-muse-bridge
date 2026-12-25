@@ -812,9 +812,95 @@ export async function createBridgeServer({
   }, sseKeepaliveMs);
   if (typeof sseKeepaliveTimer.unref === 'function') sseKeepaliveTimer.unref();
 
-  // Wire live SSE broadcasts
-  stateMachine.on('change', () => broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload()));
-  wsHub.on('status_change', () => broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload()));
+  function buildBridgeActivityPayload() {
+    const revActive = reverseManager ? reverseManager.getActiveTask() : null;
+    const revRecent = reverseManager ? reverseManager.getRecentTasks(8) : [];
+    const fwdActive = forwardManager ? forwardManager.getActiveSession() : null;
+
+    let activeTask = null;
+    if (revActive) {
+      const log = Array.isArray(revActive.progressLog) ? revActive.progressLog : [];
+      const last = log[log.length - 1];
+      activeTask = {
+        direction: 'reverse',
+        taskId: revActive.taskId,
+        status: revActive.status || 'running',
+        prompt: String(revActive.prompt || '').slice(0, 300),
+        cwd: revActive.cwd || '',
+        mode: revActive.mode || '',
+        summary: last?.summary || '正在唤醒 Antigravity…',
+        steps: log.slice(-12).map((item) => ({ ts: item.ts, summary: String(item.summary || '') })),
+        startedAt: revActive.startedAt || null,
+        durationMs: revActive.startedAt ? Math.max(0, Date.now() - Date.parse(revActive.startedAt)) : 0,
+      };
+    } else if (fwdActive) {
+      const turns = Array.isArray(fwdActive.history) ? fwdActive.history : [];
+      const curTurn = turns[turns.length - 1];
+      activeTask = {
+        direction: 'forward',
+        taskId: curTurn?.taskId || fwdActive.sessionId,
+        status: fwdActive.status || 'running',
+        prompt: String(curTurn?.prompt || '').slice(0, 300),
+        cwd: '',
+        mode: `R${fwdActive.round || 1}/${fwdActive.maxRounds || 5}`,
+        summary: `正在等待 Muse 第 ${fwdActive.round || 1} 轮回复…`,
+        steps: [],
+        startedAt: curTurn?.sentAt || fwdActive.startedAt || null,
+        durationMs: fwdActive.startedAt ? Math.max(0, Date.now() - Date.parse(fwdActive.startedAt)) : 0,
+      };
+    }
+
+    const revItems = (Array.isArray(revRecent) ? revRecent : [])
+      .slice(0, 8)
+      .map((t) => ({
+        direction: 'reverse',
+        taskId: t.taskId || '',
+        status: t.status || 'completed',
+        prompt: String(t.prompt || '').slice(0, 400),
+        cwd: t.cwd || '',
+        mode: t.mode || '',
+        startedAt: t.startedAt || null,
+        completedAt: t.completedAt || null,
+        durationMs: Number(t.durationMs || 0),
+        steps: (Array.isArray(t.progressLog) ? t.progressLog : []).slice(-12).map((p) => String(p.summary || '')),
+        output: String(t.output || '').slice(0, 12000),
+        error: t.error ? String(t.error).slice(0, 2000) : null,
+      }));
+
+    const recentTasks = revItems.sort((a, b) =>
+      String(b.completedAt || b.startedAt || '').localeCompare(String(a.completedAt || a.startedAt || ''))
+    ).slice(0, 8);
+
+    return {
+      lockState: stateMachine.lockState,
+      killSwitch: Boolean(stateMachine.killSwitch),
+      activeBackend: activeExecutor && typeof activeExecutor.getActiveBackend === 'function' ? activeExecutor.getActiveBackend() : 'agy-cli',
+      activeTask,
+      recentTasks,
+      ts: new Date().toISOString(),
+    };
+  }
+
+  function pushBridgeActivity() {
+    try {
+      wsHub.broadcastBridgeActivity(buildBridgeActivityPayload());
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Wire live SSE broadcasts & Muse floating pill activity push
+  stateMachine.on('change', () => {
+    broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+    pushBridgeActivity();
+  });
+  wsHub.on('status_change', () => {
+    broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+    if (wsHub.isConnected()) pushBridgeActivity();
+  });
+  wsHub.on('abort_bridge', (info) => {
+    performControlAbort({ enableKillSwitch: false, reason: info?.reason || 'Floating pill stop' }).catch(() => {});
+  });
   wsHub.on('page_loaded', () => {
     // Opening/refreshing Muse starts a fresh Antigravity conversation on the next command (no stale context!)
     if (stateMachine.lockState === 'IDLE') {
@@ -825,11 +911,13 @@ export async function createBridgeServer({
   forwardManager.on('update', (payload) => {
     broadcastSse(SSE_EVENTS.FORWARD_UPDATE, payload);
     broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+    pushBridgeActivity();
   });
   forwardManager.on('dom_snapshot', (payload) => broadcastSse(SSE_EVENTS.DOM_SNAPSHOT, payload));
   reverseManager.on('update', (payload) => {
     broadcastSse(SSE_EVENTS.REVERSE_UPDATE, payload);
     broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+    pushBridgeActivity();
   });
 
   function extractBearerToken(req, urlObj, allowQueryToken = false) {

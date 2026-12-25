@@ -481,6 +481,11 @@ async function handleDaemonMessage(msg) {
     return;
   }
 
+  if (type === 'daemon.bridge_activity') {
+    await sendToMuseTab({ type: 'bg.bridge_activity', payload });
+    return;
+  }
+
   if (type === 'daemon.welcome' || type === 'daemon.config_update') {
     if (payload.config) {
       state.config = mergeConfig(state.config, payload.config);
@@ -638,6 +643,19 @@ async function handleRuntimeMessage(message, sender) {
     return { ok: true };
   }
 
+  if (message.type === 'content.abort_bridge') {
+    sendWsEnvelope('ext.abort_bridge', message.payload || {});
+    return { ok: true };
+  }
+
+  if (message.type === 'content.update_ui_config') {
+    const p = message.payload || {};
+    state.config = mergeConfig(state.config, { ui: p });
+    await chrome.storage.local.set({ config: state.config });
+    sendWsEnvelope('ext.update_ui_config', p);
+    return { ok: true };
+  }
+
   if (message.type === 'content.task_complete') {
     if (!state.token) {
       return { ok: false, error: 'Missing token', retryable: true };
@@ -720,6 +738,9 @@ async function handleRuntimeMessage(message, sender) {
     if (typeof message.strictSideChat === 'boolean') {
       state.config.strictSideChat = message.strictSideChat;
     }
+    if (typeof message.cleanChatMode === 'boolean') {
+      state.config.ui = { ...(state.config.ui || {}), cleanChatMode: message.cleanChatMode };
+    }
     await chrome.storage.local.set({
       daemonUrl: state.daemonUrl,
       token: state.token,
@@ -731,7 +752,8 @@ async function handleRuntimeMessage(message, sender) {
           method: 'PUT',
           body: {
             boundSideChat: state.config.boundSideChat,
-            strictSideChat: state.config.strictSideChat
+            strictSideChat: state.config.strictSideChat,
+            ...(typeof message.cleanChatMode === 'boolean' ? { ui: { cleanChatMode: message.cleanChatMode } } : {})
           }
         });
       } catch {

@@ -87,9 +87,19 @@
     return safeAttr(el, 'class');
   }
 
+  function isInsideAgyUi(el) {
+    let cur = el;
+    for (let depth = 0; depth < 8 && cur; depth += 1) {
+      if (safeAttr(cur, 'data-agy-ui') === '1') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function isVisibleElement(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.hidden) return false;
+    if (isInsideAgyUi(el)) return false;
     if (typeof el.getBoundingClientRect === 'function') {
       const rect = el.getBoundingClientRect();
       if (rect && rect.width === 0 && rect.height === 0) return false;
@@ -258,6 +268,9 @@
 
       const tag = (node.tagName || '').toUpperCase();
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') {
+        return '';
+      }
+      if (safeAttr(node, 'data-agy-ui') === '1') {
         return '';
       }
       if (tag === 'INPUT' && safeAttr(node, 'type').toLowerCase() === 'password') {
@@ -613,6 +626,10 @@
   }
 
   function classifyMessageRole(el, containerRect, detectedSpeakerRole = null) {
+    const cachedRole = safeAttr(el, 'data-agy-role');
+    if (cachedRole === 'user' || cachedRole === 'assistant') {
+      return cachedRole;
+    }
     const explicit = (
       safeAttr(el, 'data-message-role') ||
       safeAttr(el, 'data-role') ||

@@ -272,6 +272,8 @@ test('buildCdpInjectionBundle wraps extension scripts without mutating window.ch
   assert.match(bundle, /__AGY_BRIDGE_RUNTIME__/);
   assert.match(bundle, /__AGY_BRIDGE_STORAGE__/);
   assert.match(bundle, /__agyMuseCdpEmit/);
+  assert.match(bundle, /__agyMuseCdpBridgeActivity/);
+  assert.match(bundle, /MuseBridgeCleanChat/);
   assert.match(bundle, /boot-test-1/);
   assert.doesNotMatch(bundle, /window\.chrome\s*=/);
   const contentSrc = fs.readFileSync(path.join(EXT_DIR, 'content.js'), 'utf8');

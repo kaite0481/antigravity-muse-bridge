@@ -899,6 +899,8 @@ function populateConfigForm(cfg) {
   $('cfg-rev-enabled').checked = rev.enabled !== false;
   $('cfg-rev-allowUserSlash').checked = rev.allowUserSlashCommand !== false;
   $('cfg-rev-allowMuseDelegated').checked = rev.allowMuseDelegated !== false;
+  if ($('cfg-rev-silentStatusPush')) $('cfg-rev-silentStatusPush').checked = rev.silentStatusPush !== false;
+  if ($('cfg-ui-cleanChatMode')) $('cfg-ui-cleanChatMode').checked = (cfg.ui?.cleanChatMode !== false);
   $('cfg-rev-agyMode').value = rev.agyMode || 'accept-edits';
   $('cfg-rev-slashPrefix').value = rev.slashPrefix || '/agy';
   $('cfg-rev-timeoutMs').value = rev.timeoutMs ?? 600000;
@@ -934,11 +936,15 @@ function collectConfigPayload() {
       enabled: $('cfg-rev-enabled').checked,
       allowUserSlashCommand: $('cfg-rev-allowUserSlash').checked,
       allowMuseDelegated: $('cfg-rev-allowMuseDelegated').checked,
+      silentStatusPush: $('cfg-rev-silentStatusPush') ? $('cfg-rev-silentStatusPush').checked : true,
       agyMode: $('cfg-rev-agyMode').value,
       slashPrefix: $('cfg-rev-slashPrefix').value.trim() || '/agy',
       timeoutMs: Number($('cfg-rev-timeoutMs').value) || 600000,
       defaultCwd: $('cfg-rev-defaultCwd').value.trim(),
       allowedWorkspaces,
+    },
+    ui: {
+      cleanChatMode: $('cfg-ui-cleanChatMode') ? $('cfg-ui-cleanChatMode').checked : true,
     },
   };
 }

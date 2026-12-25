@@ -23,17 +23,18 @@ import {
 
 const CARD_CSS = `
 ${FROSTED_BASE_CSS}
-body { background: transparent; padding: 2px; }
-.card-shell { overflow: hidden; }
-.card-body { display: grid; gap: 9px; padding: 11px 13px; }
+body { background: transparent; padding: 3px; }
+.card-shell { overflow: hidden; border-radius: 15px; }
+.card-body { display: grid; gap: 10px; padding: 12px 14px; }
 .card-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.brand-mark { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; letter-spacing: .04em; font-size: 12px; }
+.brand-mark { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; letter-spacing: .035em; font-size: 11.5px; }
 .card-right { font-size: 11.5px; color: var(--fg-muted); }
-.prompt-line { color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card-details { border-top: 1px solid var(--fg-border); padding-top: 8px; }
+.prompt-line { color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 0; }
+.card-details { border-top: 1px solid var(--fg-border); padding-top: 9px; }
 .card-details > summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--fg-muted); user-select: none; }
-.detail-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-.card-meta { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; font-size: 12px; }
+.card-details[open] > summary { color: var(--fg-text); }
+.detail-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin: 9px 0; }
+.card-meta { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; font-size: 12px; }
 .card-meta dt { color: var(--fg-subtle); }
 .card-meta dd { margin: 0; overflow-wrap: anywhere; }
 .reply-preview { max-height: 320px; overflow-y: auto; }

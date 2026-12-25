@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20%C2%B7%20Edge%20%C2%B7%20Antigravity-0078D4?style=flat-square&logo=windows" alt="Platform" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D%2022%20LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/Release-v3.0.2-6366F1?style=flat-square" alt="Release v3.0.2" />
+    <img src="https://img.shields.io/badge/Release-v3.1.0-6366F1?style=flat-square" alt="Release v3.1.0" />
     <img src="https://img.shields.io/badge/UI-SEP--1865%20MCP%20Apps-EC4899?style=flat-square" alt="SEP-1865 MCP Apps" />
     <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License MIT" />
   </p>
@@ -25,7 +25,7 @@
 | **🛡️ 4 层防回声、零丢包与僵尸自愈** | 出站 SHA-256 指纹 + `[AGY-*]` 前缀屏蔽 + Quiescent Hydration Barrier + 持久化 `seenTriggerIds`；MV3 Service Worker `pendingOutbox` 断连队列、20s 心跳保活、失败触发器自动回滚重试、以及 Daemon / Sidecar / Edge 三端僵尸 WebSocket 心跳剔除自愈。 |
 | **🔐 零凭据本机安全边界** | 仅监听 `127.0.0.1:18790` 回环，全接口强制随机 256-bit Bearer Token 与 CSRF 校验；**绝不读取、传输或存储** Muse 账号密码、Cookie 或 2FA；Sidecar 的 `ANTIGRAVITY_CSRF_TOKEN` 绝不出进程；反向任务严格校验 `allowedWorkspaces` 目录白名单。 |
 | **🖥️ Muse 桌面版 CDP 直连（v3.0 · 零 Edge）** | 直接通过官方 WebView2 策略端口 `127.0.0.1:9229` 连入 **Meta Muse Windows 桌面端 (`Muse.Root.exe`)**，彻底弃用 Edge 与扩展手动加载！支持自动切换 `AGY-Bridge` 旁聊、双通道主备自动切换与防重复触发；桌面端关闭时可无缝回退至 Edge MV3 扩展。 |
-| **🐾 精雕 Edge 扩展弹窗与像素萌宠** | 3 级自适应 Muse DOM 引擎 + 中文交互式点选校准浮窗；支持 Edge 标签页防休眠与断线重连；右上角内置低调精致的 **「♥ 支持作者」** 弹窗与 6 只可戳动跳跃比心的像素小宠物乐园。 |
+| **✨ 纯净对话模式 & 悬浮胶囊（v3.1.0）** | 在 Meta Muse 桌面端/网页端自动对人类隐藏 `agy-cmd` 代码块、`[AGY-STATUS]`、`[AGY-RESULT]` 大段技术返回（底层仍完整保留供 Muse 理解与防回声），并用贴合 Muse 原生配色的自适应毛玻璃悬浮胶囊展示实时进度与可展开报告抽屉；守护进程默认 `silentStatusPush: true` 源头静默中间刷屏气泡，连带净化手机端！ |
 
 ---
 
@@ -113,7 +113,7 @@ irm https://raw.githubusercontent.com/kaite0481/antigravity-muse-bridge/main/scr
 
 **方式 B2 — 下载便携 ZIP 双击部署（纯鼠标 · 零命令行）**：
 
-1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.0.2-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
+1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.1.0-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
 2. **双击根目录的 `一键部署到新电脑.bat`**（自动装 Node 22+、装插件、启服务、生成 `local-pair.json`、复制 `extension` 路径并打开 Edge）。
 3. **如需启用 Muse 桌面版直连（零 Edge）**：在独立终端运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\enable-muse-desktop-cdp.ps1`（会弹 1 次 UAC 授权，自动重启并校验 `127.0.0.1:9229`）。
 
@@ -204,7 +204,7 @@ antigravity-muse-bridge/
 ├── dashboard/               # 轻量级备用本地 Web 控制台 (http://127.0.0.1:18790/)
 ├── installer/               # 独立 Windows GUI/CLI 安装器 C# 源码与清单 (asInvoker + Per-Monitor V2 DPI)
 ├── scripts/                 # enable/disable-muse-desktop-cdp.ps1、build-installer.ps1、1 行在线安装、工具箱与体检脚本
-├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（49 项测试 + GitHub Actions CI）
+├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（51 项测试 + GitHub Actions CI）
 ├── assets/                  # 高清 Logo、脱敏界面预览图与微信打赏二维码
 ├── 一键部署到新电脑.bat       # 双击全自动安装（自动装 Node 22 / 插件 / 自启 / 免密配对 / 复制扩展路径 / 开 Edge）
 ├── 管理工具箱.bat             # 双击打开 1~9 中文交互菜单（加工作区 / 体检 / 启停 / 复制 Token / 卸载）

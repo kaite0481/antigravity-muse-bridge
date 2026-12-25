@@ -41,6 +41,7 @@ export const WS_TYPES = Object.freeze({
   DAEMON_PING: 'daemon.ping',
   DAEMON_CMD: 'daemon.cmd',
   DAEMON_CONFIG_UPDATE: 'daemon.config_update',
+  DAEMON_BRIDGE_ACTIVITY: 'daemon.bridge_activity',
   // Desktop Sidecar Relay <-> Daemon
   RELAY_HELLO: 'relay.hello',
   RELAY_PONG: 'relay.pong',

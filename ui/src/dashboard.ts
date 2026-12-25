@@ -27,7 +27,7 @@ import {
   handleDelegatedCopyClick,
   type LogEntry,
   normalizeHistoryList,
-  renderChatMessageHtml,
+  renderChatFeedHtml,
   renderLangButton,
   showToast,
   type TelemetryDaily7d,
@@ -191,6 +191,7 @@ let lastChatSig = "";
 let configFormInitialized = false;
 let selectorsFormInitialized = false;
 let domDetailsOpen = false;
+let cleanMode = true;
 
 const SILVIA_PROMPT_TEMPLATE = `【系统协作协议：本机 Antigravity 远程代理】
 你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 AGY-Bridge 旁聊生效）。
@@ -315,7 +316,10 @@ function mountShell(): void {
           <article class="fg-shell chat-panel">
             <header class="section-head" style="padding:11px 14px;border-bottom:1px solid var(--fg-border);">
               <span class="section-title">${ICONS.message}<span>${escapeHtml(t("liveChatTitle"))}</span></span>
-              <button type="button" class="btn btn-subtle btn-xs" id="chat-refresh-btn">${ICONS.refresh}</button>
+              <div class="controls">
+                <button type="button" class="btn btn-subtle btn-xs" id="dash-clean-toggle" aria-pressed="${cleanMode}">${escapeHtml(cleanMode ? `✦ ${t("cleanModeOn")}` : t("cleanModeOff"))}</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="chat-refresh-btn">${ICONS.refresh}</button>
+              </div>
             </header>
             <div class="chat-scroll" id="dash-chat-scroll"></div>
             <div class="chat-compose">
@@ -430,6 +434,9 @@ function mountShell(): void {
               </div>
               <label class="check-row"><input type="checkbox" id="dcfg-strictSideChat" /><span>${escapeHtml(t("cfgStrictSideChat"))}</span></label>
               <label class="check-row"><input type="checkbox" id="dcfg-allowMuseModeOverride" /><span>${escapeHtml(t("cfgAllowMuseModeOverride"))}</span></label>
+              <label class="check-row"><input type="checkbox" id="dcfg-silentStatusPush" /><span>${escapeHtml(t("cfgSilentStatusPush"))}</span></label>
+              <label class="check-row"><input type="checkbox" id="dcfg-cleanChatMode" /><span>${escapeHtml(t("cfgCleanChatMode"))}</span></label>
+              <label class="field-label">${escapeHtml(t("cfgDefaultCwd"))}<input class="field-input mono" id="dcfg-defaultCwd" placeholder="F:\\my-project" /></label>
               <label class="field-label">${escapeHtml(t("cfgAllowedWorkspaces"))}<textarea class="field-textarea mono" rows="3" id="dcfg-allowedWorkspaces"></textarea></label>
             </div>
           </article>
@@ -661,7 +668,7 @@ function renderAll(force = false): void {
   // Live Chat Tab
   const chatScroll = document.getElementById("dash-chat-scroll");
   const messages = normalizeHistoryList(snap.history);
-  const chatSig = JSON.stringify(
+  const chatSig = `${cleanMode ? 1 : 0}|` + JSON.stringify(
     messages.map((m) => [m.id || m.messageId, m.role, m.content || m.text, m.ts || m.timestamp]),
   );
   if (chatScroll && (force || chatSig !== lastChatSig)) {
@@ -671,7 +678,7 @@ function renderAll(force = false): void {
     if (messages.length === 0) {
       chatScroll.innerHTML = `<div class="muted" style="padding:18px;text-align:center;">${escapeHtml(t("liveChatEmpty", { name: status.config?.boundSideChat || "AGY-Bridge" }))}</div>`;
     } else {
-      chatScroll.innerHTML = `<div class="chat-feed">${messages.map(renderChatMessageHtml).join("")}</div>`;
+      chatScroll.innerHTML = renderChatFeedHtml(messages, { cleanMode });
       if (first || atBottom) chatScroll.scrollTop = chatScroll.scrollHeight;
     }
   }
@@ -722,6 +729,9 @@ function populateConfigForm(cfg: BridgeConfig): void {
   setVal("dcfg-executorBackend", cfg.reverse?.executorBackend || "auto");
   setVal("dcfg-agyMode", cfg.reverse?.agyMode || "accept-edits");
   setChk("dcfg-allowMuseModeOverride", Boolean(cfg.reverse?.allowMuseModeOverride));
+  setChk("dcfg-silentStatusPush", cfg.reverse?.silentStatusPush !== false);
+  setChk("dcfg-cleanChatMode", cfg.ui?.cleanChatMode !== false);
+  setVal("dcfg-defaultCwd", cfg.reverse?.defaultCwd || "");
   setVal(
     "dcfg-allowedWorkspaces",
     Array.isArray(cfg.reverse?.allowedWorkspaces) ? cfg.reverse.allowedWorkspaces.join("\n") : "",
@@ -879,6 +889,13 @@ root.addEventListener("click", async (event) => {
   if (button.id === "dash-auto-btn") {
     autoRefresh = !autoRefresh;
     mountShell();
+    return;
+  }
+  if (button.id === "dash-clean-toggle") {
+    cleanMode = !cleanMode;
+    button.setAttribute("aria-pressed", String(cleanMode));
+    button.textContent = cleanMode ? `✦ ${t("cleanModeOn")}` : t("cleanModeOff");
+    renderAll(true);
     return;
   }
   if (button.id === "dash-refresh-btn" || button.id === "chat-refresh-btn") {
@@ -1042,10 +1059,15 @@ root.addEventListener("click", async (event) => {
         executorBackend: (getVal("dcfg-executorBackend") as any) || "auto",
         agyMode: (getVal("dcfg-agyMode") as any) || "accept-edits",
         allowMuseModeOverride: getChk("dcfg-allowMuseModeOverride"),
+        silentStatusPush: getChk("dcfg-silentStatusPush"),
+        defaultCwd: getVal("dcfg-defaultCwd").trim(),
         allowedWorkspaces: getVal("dcfg-allowedWorkspaces")
           .split(/\r?\n/)
           .map((s) => s.trim())
           .filter(Boolean),
+      },
+      ui: {
+        cleanChatMode: getChk("dcfg-cleanChatMode"),
       },
     };
     button.disabled = true;

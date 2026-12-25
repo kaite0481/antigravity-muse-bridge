@@ -685,7 +685,7 @@ describe('Bridge Daemon: Reverse Orchestrator (Goal 2, #14 Manual Edge + Echo Pr
     await httpReq(daemon.url, 'PUT', '/api/v1/config', {
       headers: authHeaders,
       body: {
-        reverse: { maxReplyChunkChars: 260, statusUpdateIntervalMs: 500 },
+        reverse: { maxReplyChunkChars: 260, statusUpdateIntervalMs: 500, silentStatusPush: false },
       },
     });
 
@@ -1654,6 +1654,51 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
 
       const diskCfg = JSON.parse(fs.readFileSync(path.join(homeDir, 'config.json'), 'utf8'));
       assert.equal(diskCfg.boundThreadPaths['agy-bridge'], targetPath);
+    } finally {
+      await ext.close();
+      await daemon.stop();
+    }
+  });
+
+  it('silentStatusPush=true (default) suppresses [AGY-STATUS] chat bubbles while delivering [AGY-RESULT] & daemon.bridge_activity', async () => {
+    const homeDir = makeTempHome();
+    const executor = createFakeExecutor(async () => ({ ok: true, status: 'completed', output: 'Clean final summary from Antigravity.' }));
+    const daemon = await createBridgeServer({
+      homeDir,
+      port: 0,
+      executor,
+      agyHealthChecker: async () => ({ ok: true, installed: true, authenticated: true, version: 'mock' }),
+      pingIntervalMs: 0,
+      sseKeepaliveMs: 60000,
+    });
+    await daemon.start();
+    const ext = await connectMockExtension(daemon.port, daemon.token);
+    const injected = [];
+    const activityEvents = [];
+    ext.onMessage((msg) => {
+      if (msg.type === WS_TYPES.DAEMON_BRIDGE_ACTIVITY) {
+        activityEvents.push(msg.payload);
+      }
+      if (msg.type === WS_TYPES.DAEMON_CMD && msg.payload.cmd === 'inject_message') {
+        injected.push(msg.payload.args.text);
+        ext.send(WS_TYPES.EXT_RESPONSE, { replyTo: msg.id, ok: true, data: { injected: true } });
+      }
+    });
+
+    try {
+      await ext.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+      ext.send(WS_TYPES.EXT_HELLO, { sideChatName: 'AGY-Bridge', sideChatMatched: true });
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_user',
+        triggerMessageId: 'silent_user_1',
+        rawText: '/agy verify clean mode',
+        sideChatName: 'AGY-Bridge',
+      });
+
+      await waitForCondition(() => injected.some((m) => m.startsWith('[AGY-RESULT #')));
+      assert.equal(injected.some((m) => m.startsWith('[AGY-STATUS')), false, 'Must NOT inject [AGY-STATUS] bubbles by default');
+      assert.ok(injected.some((m) => m.includes('Clean final summary from Antigravity.')));
+      assert.ok(activityEvents.length >= 1, 'Expected daemon.bridge_activity events');
     } finally {
       await ext.close();
       await daemon.stop();

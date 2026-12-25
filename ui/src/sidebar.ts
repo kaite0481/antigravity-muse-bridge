@@ -20,7 +20,7 @@ import {
   handleDelegatedCopyClick,
   type MuseChatMessage,
   normalizeHistoryList,
-  renderChatMessageHtml,
+  renderChatFeedHtml,
   renderLangButton,
   showToast,
 } from "./shared.js";
@@ -91,6 +91,7 @@ let lastChatSig = "";
 let lastBannerSig = "";
 let composerDraft = "";
 let isSending = false;
+let cleanMode = true;
 
 function lockBadge(status?: BridgeStatus): { cls: string; text: string } {
   if (status?.killSwitch) return { cls: "pill-err", text: t("statusKill") };
@@ -133,7 +134,10 @@ function mountShell(): void {
       <section class="fg-shell sb-chat-card">
         <header class="sb-chat-head">
           <span>${ICONS.message} ${escapeHtml(t("liveChatTitle"))}</span>
-          <button type="button" class="btn btn-subtle btn-xs" id="sb-refresh-btn">${ICONS.refresh}</button>
+          <div class="controls">
+            <button type="button" class="btn btn-subtle btn-xs" id="sb-clean-toggle" aria-pressed="${cleanMode}">${escapeHtml(cleanMode ? `✦ ${t("cleanModeOn")}` : t("cleanModeOff"))}</button>
+            <button type="button" class="btn btn-subtle btn-xs" id="sb-refresh-btn">${ICONS.refresh}</button>
+          </div>
         </header>
         <div class="sb-chat-scroll" id="sb-chat-scroll">
           <div class="sb-empty">${escapeHtml(t("orbIdleSub"))}</div>
@@ -288,7 +292,7 @@ function renderSnapshot(force = false): void {
   }
 
   const messages: MuseChatMessage[] = normalizeHistoryList(snap.history);
-  const chatSig = JSON.stringify(
+  const chatSig = `${cleanMode ? 1 : 0}|` + JSON.stringify(
     messages.map((m) => [m.id || m.messageId, m.role, m.content || m.text, m.ts || m.timestamp]),
   );
 
@@ -302,7 +306,7 @@ function renderSnapshot(force = false): void {
       const boundName = status.config?.boundSideChat || "AGY-Bridge";
       chatScroll.innerHTML = `<div class="sb-empty">${escapeHtml(t("liveChatEmpty", { name: boundName }))}</div>`;
     } else {
-      chatScroll.innerHTML = `<div class="chat-feed">${messages.map(renderChatMessageHtml).join("")}</div>`;
+      chatScroll.innerHTML = renderChatFeedHtml(messages, { cleanMode });
       if (isFirstPaint || wasAtBottom) {
         chatScroll.scrollTop = chatScroll.scrollHeight;
       }
@@ -420,6 +424,13 @@ root.addEventListener("click", async (event) => {
   }
   if (button.id === "sb-refresh-btn") {
     await pollSnapshot(true);
+    return;
+  }
+  if (button.id === "sb-clean-toggle") {
+    cleanMode = !cleanMode;
+    button.setAttribute("aria-pressed", String(cleanMode));
+    button.textContent = cleanMode ? `✦ ${t("cleanModeOn")}` : t("cleanModeOff");
+    renderSnapshot(true);
     return;
   }
   if (button.id === "sb-new-conv-btn") {

@@ -33,6 +33,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxConcurrent: 1,
     timeoutMs: 600000,
     statusUpdateIntervalMs: 25000,
+    silentStatusPush: true,
     maxReplyChunkChars: 3200,
     agyPath: path.join(os.homedir(), '.gemini', 'bin', 'agy.exe'),
     executorBackend: 'auto',
@@ -42,6 +43,11 @@ export const DEFAULT_CONFIG = Object.freeze({
     agyModel: '',
     defaultCwd: path.join(os.homedir(), 'Downloads'),
     allowedWorkspaces: [path.join(os.homedir(), 'Downloads')],
+  },
+  ui: {
+    cleanChatMode: true,
+    showFloatingPill: true,
+    hideResultMessages: true,
   },
   extension: {
     allowedOrigins: [],

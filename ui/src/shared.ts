@@ -118,8 +118,14 @@ export interface BridgeConfig {
     executorBackend?: "auto" | "desktop" | "agy-cli";
     agyMode?: "plan" | "accept-edits" | "auto";
     agyModel?: string;
+    silentStatusPush?: boolean;
     defaultCwd?: string;
     allowedWorkspaces?: string[];
+  };
+  ui?: {
+    cleanChatMode?: boolean;
+    showFloatingPill?: boolean;
+    hideResultMessages?: boolean;
   };
 }
 
@@ -447,18 +453,59 @@ export function classifyChatMessage(msg: MuseChatMessage): {
   return { kind: "user", badge: t("roleUser"), body: raw };
 }
 
-export function renderChatMessageHtml(msg: MuseChatMessage): string {
+export function renderChatMessageHtml(
+  msg: MuseChatMessage,
+  options?: { cleanMode?: boolean },
+): string {
+  const cleanMode = options?.cleanMode !== false;
   const cls = classifyChatMessage(msg);
   const time = formatClockTime(msg.ts || msg.timestamp);
   const quickReplies = Array.isArray(msg.quickReplies) ? msg.quickReplies.filter(Boolean) : [];
 
-  const bodyHtml = cls.kind === "bridge"
-    ? `<pre class="detail-pre chat-bridge-pre">${escapeHtml(cls.body)}</pre>`
-    : renderLightMarkdown(cls.body);
+  // In clean mode, suppress intermediate [AGY-STATUS] chatter completely
+  if (cleanMode && cls.kind === "bridge" && cls.tag?.startsWith("[AGY-STATUS")) {
+    return "";
+  }
+
+  let bodyHtml = "";
+  if (cls.kind === "bridge") {
+    const isErr = Boolean(cls.tag?.startsWith("[AGY-ERR"));
+    if (cleanMode && !isErr) {
+      bodyHtml = `<details class="agy-inline-chip agy-result-chip">
+        <summary>${escapeHtml(cls.tag?.startsWith("[AGY-RESULT") ? "✦ 执行报告已收拢 · 展开查看" : "✦ 协议消息 · 展开查看")}</summary>
+        <div class="agy-chip-body">${renderLightMarkdown(cls.body)}</div>
+      </details>`;
+    } else {
+      bodyHtml = `<pre class="detail-pre chat-bridge-pre">${escapeHtml(cls.body)}</pre>`;
+    }
+  } else if (cleanMode && cls.kind === "muse") {
+    // Collapse fenced agy-cmd blocks into sleek inline chips while keeping natural prose crisp
+    const cmdSnippets: string[] = [];
+    const prose = cls.body
+      .replace(/```[ \t]*agy-cmd\b[\s\S]*?```/gi, (match) => {
+        cmdSnippets.push(match.replace(/^```[ \t]*agy-cmd[ \t]*\r?\n?/i, "").replace(/```$/, "").trim());
+        return "";
+      })
+      .replace(/\[AGY-DONE\]\s*$/gi, "")
+      .trim();
+    const proseHtml = prose ? renderLightMarkdown(prose) : "";
+    const cmdChips = cmdSnippets
+      .map(
+        (code) => `<details class="agy-inline-chip">
+          <summary>⚡ 已触发 Antigravity 指令 · 查看原码</summary>
+          <div class="agy-chip-body"><pre class="detail-pre chat-bridge-pre">${escapeHtml(code)}</pre></div>
+        </details>`,
+      )
+      .join("");
+    bodyHtml = `${proseHtml}${cmdChips}`;
+    if (!bodyHtml) return "";
+  } else {
+    bodyHtml = renderLightMarkdown(cls.body);
+  }
 
   // Render extra extracted codeBlocks only if body had no fenced ``` blocks already
   const hasFences = cls.body.includes("```");
-  const extraBlocks = !hasFences && Array.isArray(msg.codeBlocks) && msg.codeBlocks.length > 0
+  const extraBlocks = !cleanMode && !hasFences && Array.isArray(msg.codeBlocks) && msg.codeBlocks.length > 0
     ? msg.codeBlocks
         .map((blk) => {
           if (typeof blk === "string") return renderCodeBlockHtml("text", blk);
@@ -477,13 +524,32 @@ export function renderChatMessageHtml(msg: MuseChatMessage): string {
     <header class="chat-bubble-head">
       <div class="controls">
         <span class="chat-role">${escapeHtml(cls.badge)}</span>
-        ${cls.tag ? `<span class="pill pill-mono">${escapeHtml(cls.tag)}</span>` : ""}
+        ${cls.tag && !cleanMode ? `<span class="pill pill-mono">${escapeHtml(cls.tag)}</span>` : ""}
       </div>
       ${time ? `<time class="mono tabular subtle" style="font-size:10.5px;">${escapeHtml(time)}</time>` : ""}
     </header>
     <div class="chat-bubble-body">${bodyHtml}${extraBlocks}</div>
     ${chipsHtml}
   </article>`;
+}
+
+export function renderChatFeedHtml(
+  messages: MuseChatMessage[],
+  options?: { cleanMode?: boolean },
+): string {
+  const cleanMode = options?.cleanMode !== false;
+  let suppressedCount = 0;
+  const rendered: string[] = [];
+  for (const msg of messages) {
+    const html = renderChatMessageHtml(msg, { cleanMode });
+    if (html) rendered.push(html);
+    else suppressedCount += 1;
+  }
+  const summaryNote =
+    cleanMode && suppressedCount > 0
+      ? `<div class="chat-hidden-note">✦ ${escapeHtml(t("chatHiddenSummary", { n: suppressedCount }))}</div>`
+      : "";
+  return `${summaryNote}<div class="chat-feed">${rendered.join("")}</div>`;
 }
 
 export function buildNewChatCapabilityButton(app: App): boolean {
@@ -704,6 +770,26 @@ html, body {
 .chat-bridge-pre { padding: 6px 8px; font-size: 11px; color: var(--fg-muted); }
 .chat-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chat-quick-chip { border-style: dashed; font-size: 11px; }
+.chat-hidden-note {
+  text-align: center; font-size: 11px; color: var(--fg-muted);
+  padding: 4px 10px; margin-bottom: 8px; border-radius: 999px;
+  border: 1px dashed var(--fg-border-strong); background: var(--fg-surface-soft);
+}
+.agy-inline-chip {
+  border: 1px solid var(--fg-border); border-radius: 10px;
+  background: var(--fg-surface); padding: 6px 10px;
+}
+.agy-inline-chip > summary {
+  cursor: pointer; font-size: 11.5px; font-weight: 550; color: var(--fg-muted);
+  user-select: none; list-style: none; display: flex; align-items: center; gap: 6px;
+}
+.agy-inline-chip > summary::-webkit-details-marker { display: none; }
+.agy-inline-chip[open] > summary { color: var(--fg-text); margin-bottom: 6px; }
+.agy-result-chip {
+  border-color: color-mix(in srgb, var(--fg-ok) 24%, var(--fg-border));
+  background: color-mix(in srgb, var(--fg-ok) 4%, var(--fg-surface));
+}
+.agy-chip-body { padding-top: 6px; border-top: 1px solid var(--fg-border); }
 
 .offline-banner {
   padding: 10px 12px; border-radius: var(--fg-radius-sm);

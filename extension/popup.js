@@ -17,6 +17,7 @@ const els = {
   btnToggleToken: document.getElementById('btn-toggle-token'),
   inputSidechat: document.getElementById('input-sidechat'),
   chkStrictSidechat: document.getElementById('chk-strict-sidechat'),
+  chkCleanChat: document.getElementById('chk-clean-chat'),
   btnSave: document.getElementById('btn-save'),
   btnTest: document.getElementById('btn-test'),
   btnBootstrap: document.getElementById('btn-bootstrap'),
@@ -148,6 +149,7 @@ function renderState(s) {
     els.inputSidechat.value = boundName;
   }
   els.chkStrictSidechat.checked = s.config?.strictSideChat !== false;
+  if (els.chkCleanChat) els.chkCleanChat.checked = s.config?.ui?.cleanChatMode !== false;
 
   if (s.wsLastError && s.wsStatus !== 'connected') {
     showOutput(s.wsLastError, 'err');
@@ -173,7 +175,8 @@ els.btnSave.addEventListener('click', async () => {
     daemonUrl: els.inputDaemonUrl.value.trim(),
     token: els.inputToken.value.trim(),
     boundSideChat: els.inputSidechat.value.trim() || 'AGY-Bridge',
-    strictSideChat: els.chkStrictSidechat.checked
+    strictSideChat: els.chkStrictSidechat.checked,
+    cleanChatMode: els.chkCleanChat ? els.chkCleanChat.checked : true
   });
   if (res.ok) {
     showOutput('配置已保存，正在连接本地 Bridge Daemon…', 'ok');
@@ -190,7 +193,8 @@ els.btnTest.addEventListener('click', async () => {
     daemonUrl: els.inputDaemonUrl.value.trim(),
     token: els.inputToken.value.trim(),
     boundSideChat: els.inputSidechat.value.trim() || 'AGY-Bridge',
-    strictSideChat: els.chkStrictSidechat.checked
+    strictSideChat: els.chkStrictSidechat.checked,
+    cleanChatMode: els.chkCleanChat ? els.chkCleanChat.checked : true
   });
   const res = await sendBg({ type: 'popup.test_connection' });
   if (res.ok) {

@@ -11,6 +11,7 @@
 
   const P = globalThis.MuseBridgeProtocol;
   const D = globalThis.MuseBridgeDom;
+  const C = globalThis.MuseBridgeCleanChat || null;
   if (!P || !D) return;
 
   const BRIDGE_RUNTIME =
@@ -37,8 +38,14 @@
         allowUserSlashCommand: true,
         allowMuseDelegated: true,
         slashPrefix: '/agy'
+      },
+      ui: {
+        cleanChatMode: true,
+        showFloatingPill: true,
+        hideResultMessages: true
       }
     },
+    bridgeActivity: null,
     selectors: { ...D.DEFAULT_SELECTORS },
     killSwitch: false,
     lastUrl: location.href,
@@ -577,6 +584,47 @@
     const side = D.detectSideChatState(document, location, localState.config, localState.selectors);
     const now = Date.now();
 
+    if (C) {
+      try {
+        const uiCfg = localState.config.ui || {};
+        const cleanPass = C.applyCleanChatPass(document, items, {
+          enabled: uiCfg.cleanChatMode !== false,
+          hideResultMessages: uiCfg.hideResultMessages !== false,
+          sideChatMatched: side.sideChatMatched,
+          isMainChat: side.isMainChat
+        });
+        C.mountOrUpdateUi(document, {
+          activity: localState.bridgeActivity,
+          localArchivedItems: cleanPass.localArchivedItems,
+          hiddenCount: cleanPass.hiddenCount,
+          cleanEnabled: uiCfg.cleanChatMode !== false,
+          showFloatingPill: uiCfg.showFloatingPill !== false,
+          isMainChat: side.isMainChat,
+          callbacks: {
+            onToggleCleanMode(nextClean) {
+              localState.config = {
+                ...localState.config,
+                ui: { ...(localState.config.ui || {}), cleanChatMode: Boolean(nextClean) }
+              };
+              safeRuntimeSendMessage({
+                type: 'content.update_ui_config',
+                payload: { cleanChatMode: Boolean(nextClean) }
+              });
+              evaluateTick();
+            },
+            onAbort() {
+              safeRuntimeSendMessage({
+                type: 'content.abort_bridge',
+                payload: { reason: 'Floating pill stop' }
+              });
+            }
+          }
+        });
+      } catch {
+        // never let UI overlay interrupt core bridge loop
+      }
+    }
+
     maybeLearnBoundThread(side);
 
     // Strict Quiescent Hydration Barrier: NEVER replay historical messages on page open/refresh!
@@ -907,7 +955,27 @@
       if (p.selectors) localState.selectors = { ...D.DEFAULT_SELECTORS, ...p.selectors };
       if (typeof p.killSwitch === 'boolean') localState.killSwitch = p.killSwitch;
       if (Array.isArray(p.recentEchoHashes)) echoGuard.addHashes(p.recentEchoHashes);
+      scheduleEvaluate();
       return { ok: true, tabState: buildTabState() };
+    }
+
+    if (message.type === 'bg.bridge_activity') {
+      localState.bridgeActivity = message.payload || null;
+      if (C) {
+        try {
+          const uiCfg = localState.config.ui || {};
+          const side = D.detectSideChatState(document, location, localState.config, localState.selectors);
+          C.mountOrUpdateUi(document, {
+            activity: localState.bridgeActivity,
+            cleanEnabled: uiCfg.cleanChatMode !== false,
+            showFloatingPill: uiCfg.showFloatingPill !== false,
+            isMainChat: side.isMainChat
+          });
+        } catch {
+          // ignore
+        }
+      }
+      return { ok: true };
     }
 
     if (message.type === 'bg.cmd') {
@@ -994,6 +1062,9 @@
   globalThis.__AGY_BRIDGE_TEARDOWN__ = () => {
     localState.contextInvalidated = true;
     stopObservers();
+    if (C && typeof C.teardown === 'function') {
+      try { C.teardown(document); } catch { /* ignore */ }
+    }
   };
 
   async function init() {

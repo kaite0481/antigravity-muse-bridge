@@ -540,6 +540,25 @@ export class ExtensionWsHub extends EventEmitter {
         break;
       }
 
+      case 'ext.abort_bridge':
+        this.emit('abort_bridge', { transport: source, reason: payload?.reason || 'Floating pill stop' });
+        break;
+
+      case 'ext.update_ui_config': {
+        if (payload && typeof payload === 'object') {
+          const patch = {};
+          if (typeof payload.cleanChatMode === 'boolean') patch.cleanChatMode = payload.cleanChatMode;
+          if (typeof payload.showFloatingPill === 'boolean') patch.showFloatingPill = payload.showFloatingPill;
+          if (typeof payload.hideResultMessages === 'boolean') patch.hideResultMessages = payload.hideResultMessages;
+          if (Object.keys(patch).length > 0) {
+            this.store.updateConfig({ ui: patch });
+            this.broadcastConfigUpdate();
+            this.emit('status_change', this.getExtensionState());
+          }
+        }
+        break;
+      }
+
       default:
         this.logger.warn('ws', `Unknown WS message type: ${type}`);
         break;
@@ -575,6 +594,18 @@ export class ExtensionWsHub extends EventEmitter {
       killSwitch: this.stateMachine.killSwitch,
       recentEchoHashes: this.echoRegistry.getHashes(),
     });
+    let sent = false;
+    if (this.isEdgeConnected()) {
+      sent = this._sendToEdge(env) || sent;
+    }
+    if (this.isCdpConnected() && this.cdpTransport) {
+      sent = this.cdpTransport.sendEnvelope(env) || sent;
+    }
+    return sent;
+  }
+
+  broadcastBridgeActivity(payload) {
+    const env = createEnvelope(WS_TYPES.DAEMON_BRIDGE_ACTIVITY, payload || {});
     let sent = false;
     if (this.isEdgeConnected()) {
       sent = this._sendToEdge(env) || sent;

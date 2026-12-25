@@ -553,8 +553,9 @@ export class ReverseManager extends EventEmitter {
       conversationId: conversationId || null,
     });
 
-    // Immediate ACK to Muse
-    if (injectReply) {
+    // Immediate ACK to Muse (suppressed when silentStatusPush=true to keep Muse chat clean)
+    const silentStatus = config.reverse.silentStatusPush !== false;
+    if (injectReply && !silentStatus) {
       await this.injectToMuse(
         formatStatusMessage(`Accepted (${mode}, cwd=${cwd}). Running Antigravity...`, taskId),
         { taskId }
@@ -602,7 +603,7 @@ export class ReverseManager extends EventEmitter {
           if (task.progressLog.length > 100) task.progressLog.shift();
           this._emitUpdate('task_progress', { taskId: task.taskId, progress: item });
 
-          if (injectReply && summary) {
+          if (injectReply && config.reverse.silentStatusPush === false && summary) {
             const now = Date.now();
             if (now - lastStatusPushAt >= statusIntervalMs) {
               lastStatusPushAt = now;

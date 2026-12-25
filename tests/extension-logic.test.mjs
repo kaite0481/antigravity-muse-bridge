@@ -1065,7 +1065,7 @@ test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore i
   assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '3.0.2');
+  assert.equal(manifest.version, '3.1.0');
   assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
   assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
 });
@@ -1092,6 +1092,120 @@ test('dom-engine identifies and strips default Muse and arbitrary custom persona
   const userEnOut = D.extractElementMarkdown(mkBubble('You:', '/agy help'));
   assert.equal(userEnOut.detectedSpeakerRole, 'user');
   assert.equal(userEnOut.markdown, '/agy help');
+});
+
+test('clean-chat.js hides protocol noise & embedded agy-cmd blocks non-invasively while preserving dom-engine extraction & roles', () => {
+  const cleanSrc = fs.readFileSync(path.join(EXT_DIR, 'clean-chat.js'), 'utf8');
+  const ctx = {
+    globalThis: null,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    encodeURIComponent,
+    decodeURIComponent,
+  };
+  ctx.globalThis = ctx;
+  ctx.MuseBridgeDom = D;
+  new Function('globalThis', 'window', cleanSrc)(ctx, ctx);
+  const C = ctx.MuseBridgeCleanChat;
+  assert.ok(C);
+
+  const mkNode = (tag, opts = {}, children = []) => {
+    const attrs = { ...(opts.attrs || {}) };
+    if (opts.className) attrs.class = opts.className;
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      attributes: attrs,
+      children: [],
+      childNodes: [],
+      parentElement: null,
+      getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      removeAttribute(k) { delete this.attributes[k]; },
+      get textContent() {
+        return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+      },
+      querySelectorAll(sel) {
+        const parts = sel.split(',').map((s) => s.trim());
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            const match = parts.some((p) => {
+              const am = p.match(/^\[([a-z0-9-]+)\]$/i);
+              if (am) return am[1] in ch.attributes;
+              return ch.tagName.toLowerCase() === p.toLowerCase();
+            });
+            if (match) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    for (const c of children) {
+      if (typeof c === 'string') {
+        el.childNodes.push({ nodeType: 3, textContent: c });
+      } else {
+        c.parentElement = el;
+        el.children.push(c);
+        el.childNodes.push(c);
+      }
+    }
+    return el;
+  };
+
+  const statusEl = mkNode('div', { attrs: { id: 's1' } }, ['[AGY-STATUS #rev_1] 调用工具: run_command']);
+  const resultEl = mkNode('div', { attrs: { id: 'r1' } }, ['[AGY-RESULT #rev_1]\n### 结果汇总\n已完成 65 个扩展名']);
+  const cmdHeader = mkNode('div', {}, ['agy-cmd']);
+  const cmdPre = mkNode('pre', {}, ['{\n  "action": "run",\n  "prompt": "设置默认应用"\n}']);
+  const cmdCard = mkNode('div', {}, [cmdHeader, cmdPre]);
+  const proseP = mkNode('p', {}, ['我先在设置里查了，剩下的交给 Antigravity 处理：']);
+  const mixedEl = mkNode('div', { attrs: { id: 'a1' } }, [proseP, cmdCard]);
+  const pureCmdPre = mkNode('pre', {}, ['{\n  "action": "status"\n}']);
+  const pureCmdEl = mkNode('div', { attrs: { id: 'a2' } }, [pureCmdPre]);
+  const uiBtn = mkNode('div', { attrs: { 'data-agy-ui': '1' } }, [mkNode('button', {}, ['停止'])]);
+
+  const doc = {
+    documentElement: { dataset: {} },
+    body: mkNode('body', {}, [statusEl, resultEl, mixedEl, pureCmdEl, uiBtn]),
+    querySelectorAll(sel) { return this.body.querySelectorAll(sel); },
+  };
+
+  const items = [
+    { id: 's1', role: 'user', content: '[AGY-STATUS #rev_1] 调用工具: run_command', codeBlocks: [], element: statusEl },
+    { id: 'r1', role: 'user', content: '[AGY-RESULT #rev_1]\n### 结果汇总\n已完成 65 个扩展名', codeBlocks: [], element: resultEl },
+    { id: 'a1', role: 'assistant', content: '我先在设置里查了，剩下的交给 Antigravity 处理：\n```agy-cmd\n{"action":"run","prompt":"设置默认应用"}\n```', codeBlocks: [{ lang: 'agy-cmd', code: '{"action":"run"}' }], element: mixedEl },
+    { id: 'a2', role: 'assistant', content: '```agy-cmd\n{"action":"status"}\n```', codeBlocks: [{ lang: 'agy-cmd', code: '{"action":"status"}' }], element: pureCmdEl },
+  ];
+
+  const pass = C.applyCleanChatPass(doc, items, { enabled: true, hideResultMessages: true, sideChatMatched: true, isMainChat: false });
+  assert.equal(doc.documentElement.dataset.agyClean, '1');
+  assert.equal(statusEl.getAttribute('data-agy-hidden'), 'status');
+  assert.equal(resultEl.getAttribute('data-agy-hidden'), 'result');
+  assert.equal(mixedEl.getAttribute('data-agy-hidden'), null, 'Mixed prose + agy-cmd bubble must stay visible');
+  assert.equal(cmdCard.getAttribute('data-agy-hidden-cmd'), '1', 'Embedded agy-cmd card must be hidden');
+  assert.equal(pureCmdEl.getAttribute('data-agy-hidden'), 'cmd-only', 'Pure agy-cmd bubble must hide completely');
+  assert.equal(statusEl.getAttribute('data-agy-role'), 'user');
+  assert.equal(mixedEl.getAttribute('data-agy-role'), 'assistant');
+  assert.ok(pass.hiddenCount >= 4);
+
+  // Underlying prose + agy-cmd still readable by dom-engine (and data-agy-ui excluded!)
+  const extracted = D.extractElementMarkdown(mixedEl);
+  assert.ok(extracted.markdown.includes('我先在设置里查了'));
+  assert.ok(extracted.markdown.includes('设置默认应用'));
+  assert.equal(D.extractElementMarkdown(uiBtn).markdown, '');
+
+  // Toggling Clean Mode off restores everything cleanly
+  C.applyCleanChatPass(doc, items, { enabled: false, sideChatMatched: true, isMainChat: false });
+  assert.equal(doc.documentElement.dataset.agyClean, '0');
+  assert.equal(statusEl.getAttribute('data-agy-hidden'), null);
+  assert.equal(resultEl.getAttribute('data-agy-hidden'), null);
+  assert.equal(cmdCard.getAttribute('data-agy-hidden-cmd'), null);
+  assert.equal(pureCmdEl.getAttribute('data-agy-hidden'), null);
 });
 
 

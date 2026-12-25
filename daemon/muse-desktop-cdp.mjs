@@ -63,6 +63,8 @@ export function buildCdpInjectionBundle({
 } = {}) {
   const protocolSrc = fs.readFileSync(path.join(extensionDir, 'protocol-parser.js'), 'utf8');
   const domSrc = fs.readFileSync(path.join(extensionDir, 'dom-engine.js'), 'utf8');
+  const cleanChatPath = path.join(extensionDir, 'clean-chat.js');
+  const cleanChatSrc = fs.existsSync(cleanChatPath) ? fs.readFileSync(cleanChatPath, 'utf8') : '';
   const contentSrc = fs.readFileSync(path.join(extensionDir, 'content.js'), 'utf8');
 
   const safeSeen = Array.isArray(initialSeenIds)
@@ -186,9 +188,17 @@ export function buildCdpInjectionBundle({
       } catch (_) {}
     }
   };
+
+  globalThis.__agyMuseCdpBridgeActivity = function (payload) {
+    for (const fn of listeners.slice()) {
+      try {
+        fn({ type: 'bg.bridge_activity', payload: payload || {} }, {}, function () {});
+      } catch (_) {}
+    }
+  };
 })();\n`;
 
-  return `${shim}\n${protocolSrc}\n;\n${domSrc}\n;\n${contentSrc}\n`;
+  return `${shim}\n${protocolSrc}\n;\n${domSrc}\n;\n${cleanChatSrc}\n;\n${contentSrc}\n`;
 }
 
 export class MuseDesktopCdpBridge extends EventEmitter {
@@ -704,6 +714,18 @@ export class MuseDesktopCdpBridge extends EventEmitter {
         );
         break;
 
+      case 'content.abort_bridge':
+        this.wsHub.handleCdpEnvelope(
+          createEnvelope('ext.abort_bridge', message.payload || {})
+        );
+        break;
+
+      case 'content.update_ui_config':
+        this.wsHub.handleCdpEnvelope(
+          createEnvelope('ext.update_ui_config', message.payload || {})
+        );
+        break;
+
       default:
         reply = { ok: false, error: `Unsupported CDP content message: ${message.type}` };
         break;
@@ -742,6 +764,17 @@ export class MuseDesktopCdpBridge extends EventEmitter {
         'Runtime.evaluate',
         {
           expression: `if (typeof globalThis.__agyMuseCdpSyncState === "function") globalThis.__agyMuseCdpSyncState(${JSON.stringify(payload || {})});`,
+        },
+        5000
+      ).catch(() => {});
+      return true;
+    }
+
+    if (type === WS_TYPES.DAEMON_BRIDGE_ACTIVITY) {
+      this._sendCdp(
+        'Runtime.evaluate',
+        {
+          expression: `if (typeof globalThis.__agyMuseCdpBridgeActivity === "function") globalThis.__agyMuseCdpBridgeActivity(${JSON.stringify(payload || {})});`,
         },
         5000
       ).catch(() => {});

@@ -2,6 +2,20 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.1.0] - 2026-12-26
+
+### Added
+- **Clean Chat Mode & Muse-Native Adaptive Floating Capsule (`extension/clean-chat.js`)**:
+  - Visually hides bridge protocol noise (`agy-cmd` fenced/split-header code cards, standalone `[AGY-DONE]` lines, `[AGY-STATUS]`, `[AGY-RESULT]` walls, `[AGY-ERR]`, `[AGY-TASK]`) from human readers on Meta Muse Desktop & Web via pure CSS markers (`html[data-agy-clean="1"]`), keeping underlying DOM & protocol payloads 100% intact for Muse reasoning and EchoGuard.
+  - Preserves semantic message role via `data-agy-role` caching and isolates all injected UI with `data-agy-ui="1"` inside `extension/dom-engine.js` so hidden messages never break extraction and pill buttons never interfere with Muse DOM heuristics.
+  - Mounts a sleek adaptive light/dark frosted-glass capsule centered above Muse's composer showing live task state, elapsed timer, 1-click stop button, Pure/Raw mode switch, and a slide-up formatted report drawer with 1-click copy.
+- **Silent Intermediate Status Push (`reverse.silentStatusPush: true` default + `daemon.bridge_activity`)**:
+  - Suppresses `Accepted` and intermediate `[AGY-STATUS]` tool-progress chat bubbles at the daemon source (purifying Mobile Muse and saving context tokens) while still delivering final `[AGY-RESULT]` to Muse and streaming live step progress to the floating capsule over CDP/WS.
+- **Holistic UI Polish Across All Surfaces**:
+  - Added Clean/Raw mode toggles & sleek collapsible report/command chips to Antigravity native `Muse 协同` sidebar & `Muse 协同大盘` (`ui/src/shared.ts`, `sidebar.ts`, `dashboard.ts`, `card.ts`, `i18n.ts`).
+  - Added `defaultCwd`, `silentStatusPush`, and `ui.cleanChatMode` settings in the MCP App Dashboard, legacy web dashboard (`dashboard/index.html`, `app.js`), and Edge extension popup (`popup.html`, `popup.js`).
+  - Added unit tests for `clean-chat.js`, `silentStatusPush` + `daemon.bridge_activity`, and CDP `clean-chat.js` bundling (51/51 tests).
+
 ## [3.0.2] - 2026-12-24
 
 ### Fixed
