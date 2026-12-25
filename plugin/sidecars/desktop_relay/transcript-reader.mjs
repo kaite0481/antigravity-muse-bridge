@@ -11,6 +11,24 @@ function normalizePathKey(p) {
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
 
+/**
+ * Build CLI arguments for `language_server agentapi send-message`.
+ * Defaults to `--as-user` so messages delivered into newly created idle
+ * conversations appear as genuine interactive user turns (sidecars only).
+ */
+export function buildAgentApiSendArgs(conversationId, content, { asUser = true, model = '' } = {}) {
+  const args = ['agentapi', 'send-message'];
+  if (asUser) {
+    args.push('--as-user');
+    const cleanModel = String(model || '').trim();
+    if (cleanModel) {
+      args.push(`--model=${cleanModel}`);
+    }
+  }
+  args.push(String(conversationId), String(content));
+  return args;
+}
+
 function folderUriToFsPath(uri) {
   if (!uri || typeof uri !== 'string') return null;
   const trimmed = uri.trim();

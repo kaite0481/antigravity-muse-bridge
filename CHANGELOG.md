@@ -2,6 +2,20 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.2.0] - 2026-12-26
+
+### Fixed
+- **Two-Step Desktop Relay Conversation Creation (`plugin/sidecars/desktop_relay/relay.mjs`, `transcript-reader.mjs`)**:
+  - Switched fresh Desktop conversation creation from single-shot `CreateConversation(prompt)` to a two-step flow: register a clean empty idle conversation first, settle briefly (`350ms`), then send the initial user turn via `agentapi send-message --as-user` (with automatic flag fallback and clean shell rollback on error), preventing freshly created unread `[Muse]` entries from getting stuck unopenable in Antigravity Desktop's sidebar.
+  - Exported `buildAgentApiSendArgs()` helper and bumped relay handshake version to `2.1.0`.
+
+### Changed
+- **3D Living Split-Capsule UI (`extension/clean-chat.js`) — Iridescent Opal × Pearl-White Ceramic**:
+  - Replaced the flat bar above Muse's composer with a photorealistic 3D raytraced ceramic two-half capsule (`96×37px`, embedded 3× Retina PNG sprites): **Iridescent Aurora-Opal Ceramic** left half featuring the raised 3D rainbow Antigravity `A` + **Pearl Warm-White Porcelain** right half featuring the raised 3D electric-blue Meta Muse `m`, sharing identical curved studio softbox highlights and a brushed silver center collar.
+  - Added organic, photosensitive-safe living personality (gentle 4.6s breathing, 9.5s ambient sheen sweep, cursor 3D curiosity tilt & eager micro-parting, `+1` swallow gulp bounce on newly hidden messages, drag velocity lean + magnetic edge snap with `localStorage` persistence, live orbiting status/timer/count badge, and completion celebration hop; all animations honor `prefers-reduced-motion: reduce`).
+  - Upgraded the open sequence to a two-stage crack-and-unfurl WAAPI animation pivoting from the center mouths into poised `+15° / -15°` ears (`-15° / +15°` upward flip when bottom-docked), revealing a soft 6-layer holographic aurora energy bridge with an integrated frosted-glass status/control pill (`已收纳 N 条`, `停止`, `纯净 / 原码`, `✕`) and an uncluttered report dialog card directly underneath.
+  - Exported `computeCapsuleDockLayout()` & `CAPSULE_SPRITES` and updated unit tests covering both relay args and 3D capsule docking/sprite guardrails.
+
 ## [3.1.0] - 2026-12-26
 
 ### Added

@@ -1065,7 +1065,7 @@ test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore i
   assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '3.1.0');
+  assert.equal(manifest.version, '3.2.0');
   assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
   assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
 });
@@ -1206,6 +1206,66 @@ test('clean-chat.js hides protocol noise & embedded agy-cmd blocks non-invasivel
   assert.equal(resultEl.getAttribute('data-agy-hidden'), null);
   assert.equal(cmdCard.getAttribute('data-agy-hidden-cmd'), null);
   assert.equal(pureCmdEl.getAttribute('data-agy-hidden'), null);
+});
+
+test('clean-chat.js computeCapsuleDockLayout snaps, clamps, flips upward near bottom, and bundles 3D opal sprites safely', () => {
+  const cleanSrc = fs.readFileSync(path.join(EXT_DIR, 'clean-chat.js'), 'utf8');
+  const ctx = {
+    globalThis: null,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    encodeURIComponent,
+    decodeURIComponent,
+  };
+  ctx.globalThis = ctx;
+  new Function('globalThis', 'window', cleanSrc)(ctx, ctx);
+  const C = ctx.MuseBridgeCleanChat;
+  assert.equal(typeof C.computeCapsuleDockLayout, 'function');
+  assert.ok(C.CAPSULE_SPRITES?.left?.startsWith('data:image/png;base64,'), 'Left 3D Opal A sprite must be embedded');
+  assert.ok(C.CAPSULE_SPRITES?.right?.startsWith('data:image/png;base64,'), 'Right 3D Pearl-White B sprite must be embedded');
+
+  // Default top-right dock inside 1280x800 (96x37 capsule, 352px bridge, 396px dialog, +15° ears)
+  const def = C.computeCapsuleDockLayout(null, { width: 1280, height: 800 });
+  assert.equal(def.side, 'right');
+  assert.equal(def.x, 1280 - 96 - 18);
+  assert.equal(def.y, 74);
+  assert.equal(def.valign, 'top');
+  assert.equal(def.bridgeW, 352);
+  assert.equal(def.panelW, 396);
+  assert.equal(def.splitDist, 352);
+  assert.equal(def.openL, -352);
+  assert.equal(def.openR, 0);
+  assert.equal(def.earAngle, 15);
+
+  // Left-edge magnetic snap and vertical clamping
+  const leftTop = C.computeCapsuleDockLayout({ edge: 'left', y: -50 }, { width: 1000, height: 700 });
+  assert.equal(leftTop.side, 'left');
+  assert.equal(leftTop.x, 18);
+  assert.equal(leftTop.y, 18);
+  assert.equal(leftTop.valign, 'top');
+  assert.equal(leftTop.openL, 0);
+  assert.equal(leftTop.openR, 352);
+
+  // Bottom half flips panel upward, flips ear cradle angle, and clamps below bottom edge
+  const bottomRight = C.computeCapsuleDockLayout({ edge: 'right', y: 9999 }, { width: 1000, height: 700 });
+  assert.equal(bottomRight.side, 'right');
+  assert.equal(bottomRight.y, 700 - 37 - 18);
+  assert.equal(bottomRight.valign, 'bottom');
+  assert.equal(bottomRight.earAngle, -15);
+
+  // Narrow window stays inside viewport without clipping
+  const narrow = C.computeCapsuleDockLayout(null, { width: 440, height: 640 });
+  assert.ok(narrow.bridgeW >= 252 && narrow.bridgeW <= 352);
+  assert.ok(narrow.panelW <= 440 - 36);
+
+  // Safety & motion accessibility guardrails on clean-chat.js source
+  const noComments = cleanSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  assert.ok(!noComments.includes('hasFocus'), 'clean-chat.js must never call document.hasFocus()');
+  assert.ok(!/window\.chrome\s*=/.test(noComments), 'clean-chat.js must never mutate window.chrome');
+  assert.ok(/prefers-reduced-motion:\s*reduce/.test(noComments), 'Must respect prefers-reduced-motion');
 });
 
 

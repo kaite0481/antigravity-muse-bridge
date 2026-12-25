@@ -17,11 +17,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildAgentApiSendArgs,
   readConversationTranscript,
   resolveProjectIdForCwd,
 } from './transcript-reader.mjs';
 
-const RELAY_VERSION = '2.0.0';
+const RELAY_VERSION = '2.1.0';
 const BRIDGE_WS_BASE = (
   process.env.MUSE_BRIDGE_WS_URL || 'ws://127.0.0.1:18790/ws/desktop-relay'
 ).replace(/\/+$/, '');
@@ -117,18 +118,12 @@ async function callConversationService(method, payload) {
   return json;
 }
 
-function sendAgentApiMessage(conversationId, content, projectId) {
+function runAgentApiExec(args, env) {
   return new Promise((resolve, reject) => {
-    if (!AGENTAPI_EXE || !fs.existsSync(AGENTAPI_EXE)) {
-      reject(new Error('ANTIGRAVITY_AGENTAPI_EXE unavailable'));
-      return;
-    }
-    const env = { ...process.env };
-    if (projectId) env.ANTIGRAVITY_PROJECT_ID = projectId;
     execFile(
       AGENTAPI_EXE,
-      ['agentapi', 'send-message', conversationId, content],
-      { env, timeout: 15000, windowsHide: true },
+      args,
+      { env, timeout: 20000, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           reject(new Error(stderr?.trim() || err.message));
@@ -138,6 +133,29 @@ function sendAgentApiMessage(conversationId, content, projectId) {
       },
     );
   });
+}
+
+async function sendAgentApiMessage(conversationId, content, projectId, { model = '' } = {}) {
+  if (!AGENTAPI_EXE || !fs.existsSync(AGENTAPI_EXE)) {
+    throw new Error('ANTIGRAVITY_AGENTAPI_EXE unavailable');
+  }
+  const env = { ...process.env };
+  if (projectId) env.ANTIGRAVITY_PROJECT_ID = projectId;
+  const primaryArgs = buildAgentApiSendArgs(conversationId, content, {
+    asUser: true,
+    model: normalizeDesktopModel(model),
+  });
+  try {
+    return await runAgentApiExec(primaryArgs, env);
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (/unknown flag|as-user|unrecognized/i.test(msg)) {
+      log('WARN', `agentapi --as-user unsupported (${msg}); retrying without --as-user`);
+      const fallbackArgs = buildAgentApiSendArgs(conversationId, content, { asUser: false });
+      return runAgentApiExec(fallbackArgs, env);
+    }
+    throw err;
+  }
 }
 
 function sleep(ms) {
@@ -235,15 +253,48 @@ async function handleDesktopDispatch(ws, msg) {
           : prompt;
 
     const createFreshDesktopConversation = async (reasonNote = '') => {
-      const createBody = {
+      const normalizedModel = normalizeDesktopModel(model);
+      const baseBody = {
         title: makeTitle(prompt),
-        model: normalizeDesktopModel(model),
+        model: normalizedModel,
         tags: ['muse-bridge', 'reverse'],
-        prompt: [{ text: effectivePrompt }],
       };
       if (projectId) {
-        createBody.projectId = projectId;
+        baseBody.projectId = projectId;
       }
+
+      if (AGENTAPI_EXE && fs.existsSync(AGENTAPI_EXE)) {
+        let shellId = null;
+        try {
+          // Two-step flow: register a clean idle conversation first so Antigravity Desktop
+          // sidebar mounts it cleanly, then deliver the initial user turn via agentapi.
+          const created = await callConversationService('CreateConversation', baseBody);
+          shellId = created?.conversation?.id || created?.id || null;
+          if (!shellId) {
+            throw new Error('CreateConversation returned no conversation.id');
+          }
+          await sleep(350);
+          await sendAgentApiMessage(shellId, effectivePrompt, projectId, { model: normalizedModel });
+          log('INFO', `Created Desktop conversation ${shellId} via two-step flow (projectId=${projectId || '(none)'})`);
+          taskState.conversationId = shellId;
+          emitProgress(
+            'init',
+            `${reasonNote ? `${reasonNote}，` : ''}已在 Antigravity 桌面端创建新可见会话 (${shellId.slice(0, 8)})`,
+            shellId,
+          );
+          return shellId;
+        } catch (err) {
+          log('WARN', `Two-step CreateConversation failed (${err.message}); falling back to single-shot CreateConversation`);
+          if (shellId) {
+            await callConversationService('DeleteConversation', { conversationId: shellId }).catch(() => {});
+          }
+        }
+      }
+
+      const createBody = {
+        ...baseBody,
+        prompt: [{ text: effectivePrompt }],
+      };
       const created = await callConversationService('CreateConversation', createBody);
       const newId = created?.conversation?.id || created?.id;
       if (!newId) {
@@ -269,7 +320,7 @@ async function handleDesktopDispatch(ws, msg) {
         try {
           const before = readConversationTranscript(APP_DATA_DIR, requestedConvId);
           baselineStepIndex = before.lastStepIndex;
-          await sendAgentApiMessage(requestedConvId, effectivePrompt, projectId);
+          await sendAgentApiMessage(requestedConvId, effectivePrompt, projectId, { model });
           conversationId = requestedConvId;
           reusedExisting = true;
           taskState.conversationId = conversationId;

@@ -19,6 +19,7 @@ import {
   validateWorkspacePath,
 } from '../executor/index.mjs';
 import {
+  buildAgentApiSendArgs,
   parseTranscriptReply,
   readConversationTranscript,
   resolveProjectIdForCwd,
@@ -1091,6 +1092,30 @@ test('transcript-reader.mjs extracts tool steps, resolves truncated_fields via t
   }
 });
 
+test('buildAgentApiSendArgs builds two-step --as-user args and fallback cleanly, and relay.mjs wires two-step flow', () => {
+  assert.deepEqual(
+    buildAgentApiSendArgs('conv-123', 'hello world', { asUser: true, model: 'pro' }),
+    ['agentapi', 'send-message', '--as-user', '--model=pro', 'conv-123', 'hello world'],
+  );
+  assert.deepEqual(
+    buildAgentApiSendArgs('conv-123', 'hello world', { asUser: true, model: '' }),
+    ['agentapi', 'send-message', '--as-user', 'conv-123', 'hello world'],
+  );
+  assert.deepEqual(
+    buildAgentApiSendArgs('conv-123', 'hello world', { asUser: false, model: 'pro' }),
+    ['agentapi', 'send-message', 'conv-123', 'hello world'],
+  );
+
+  const relaySrc = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'plugin', 'sidecars', 'desktop_relay', 'relay.mjs'),
+    'utf8',
+  );
+  assert.match(relaySrc, /const RELAY_VERSION = '2\.1\.0'/);
+  assert.match(relaySrc, /buildAgentApiSendArgs/);
+  assert.match(relaySrc, /two-step flow/);
+  assert.match(relaySrc, /DeleteConversation/);
+});
+
 test('HybridExecutor routes between Desktop Relay and CLI fallback according to executorBackend', async () => {
   let relayConnected = true;
   const relayCalls = [];
@@ -1209,7 +1234,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, '3.1.0');
+    assert.equal(manifest.version, '3.2.0');
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);
     assert.ok(Array.isArray(manifest.suggestedPrompts));
