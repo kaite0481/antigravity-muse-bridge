@@ -19,6 +19,7 @@
   const INPUT_PLACEHOLDER_RE = /(消息|message|ask|输入|发送|发消息|chat|reply)/i;
   const SEND_LABEL_RE = /(发送|提交|\bsend\b|\bsubmit\b)/i;
   const STOP_LABEL_RE = /(停止|中止|取消生成|\bstop\b|\bcancel\b|\babort\b)/i;
+  const NON_SEND_BUTTON_RE = /(语音|麦克风|通话|附件|上传|图片|文件|搜索|关闭|更多|\bvoice\b|\bmic\b|\bmicrophone\b|\bcall\b|\battach\b|\bupload\b)/i;
   const TOOL_ACTIVITY_RE = /(正在|思考中|运行中|执行中|检查.*文件|搜索中|thinking|running|working|searching|checking|executing|generating|tool)/i;
   const MAIN_CHAT_LABEL_RE = /^(主聊天|main\s*chat)$/i;
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,10 +97,44 @@
     return false;
   }
 
+  function isHiddenByAncestor(el, maxDepth = 5) {
+    let cur = el;
+    for (let depth = 0; depth < maxDepth && cur; depth += 1) {
+      if (cur.hidden) return true;
+      if (safeAttr(cur, 'aria-hidden') === 'true') return true;
+      if (typeof root.getComputedStyle === 'function' && cur.ownerDocument) {
+        try {
+          const st = root.getComputedStyle(cur);
+          if (st && (st.display === 'none' || st.visibility === 'hidden')) {
+            return true;
+          }
+        } catch {
+          // ignore mock elements
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isPointerBlocked(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (typeof root.getComputedStyle === 'function' && el.ownerDocument) {
+      try {
+        const st = root.getComputedStyle(el);
+        if (st && st.pointerEvents === 'none') return true;
+      } catch {
+        // ignore mock elements
+      }
+    }
+    return false;
+  }
+
   function isVisibleElement(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.hidden) return false;
     if (isInsideAgyUi(el)) return false;
+    if (isHiddenByAncestor(el, 5)) return false;
     if (typeof el.getBoundingClientRect === 'function') {
       const rect = el.getBoundingClientRect();
       if (rect && rect.width === 0 && rect.height === 0) return false;
@@ -566,27 +601,36 @@
       ? (input.closest('form') || input.parentElement?.parentElement || doc)
       : (input?.parentElement?.parentElement || doc);
 
-    const matchSend = (btn) => {
+    const matchSendLabel = (btn) => {
+      if (isPointerBlocked(btn)) return false;
       const meta = `${safeAttr(btn, 'aria-label')} ${safeAttr(btn, 'title')} ${btn.textContent || ''}`;
-      return safeAttr(btn, 'type') === 'submit' || SEND_LABEL_RE.test(meta);
+      if (STOP_LABEL_RE.test(meta) || NON_SEND_BUTTON_RE.test(meta)) return false;
+      return SEND_LABEL_RE.test(meta);
+    };
+    const matchSendFallback = (btn) => {
+      if (isPointerBlocked(btn)) return false;
+      const meta = `${safeAttr(btn, 'aria-label')} ${safeAttr(btn, 'title')} ${btn.textContent || ''}`;
+      if (STOP_LABEL_RE.test(meta) || NON_SEND_BUTTON_RE.test(meta)) return false;
+      return safeAttr(btn, 'type') === 'submit';
     };
     const matchStop = (btn) => {
+      if (isPointerBlocked(btn)) return false;
       const meta = `${safeAttr(btn, 'aria-label')} ${safeAttr(btn, 'title')} ${btn.textContent || ''}`;
       return STOP_LABEL_RE.test(meta);
     };
 
     let sendButton = customSelectors.sendButton ? safeQuery(doc, customSelectors.sendButton) : null;
-    if (!sendButton || !isVisibleElement(sendButton)) {
+    if (!sendButton || !isVisibleElement(sendButton) || isPointerBlocked(sendButton)) {
       const scopedBtns = safeQueryAll(composerScope, 'button, [role="button"]').filter((b) => isComposerActionButton(b, input));
-      sendButton = scopedBtns.find(matchSend) || null;
+      sendButton = scopedBtns.find(matchSendLabel) || scopedBtns.find(matchSendFallback) || null;
       if (!sendButton && composerScope !== doc) {
         const docBtns = safeQueryAll(doc, 'button, [role="button"]').filter((b) => isComposerActionButton(b, input));
-        sendButton = docBtns.find(matchSend) || null;
+        sendButton = docBtns.find(matchSendLabel) || docBtns.find(matchSendFallback) || null;
       }
     }
 
     let stopButton = customSelectors.stopButton ? safeQuery(doc, customSelectors.stopButton) : null;
-    if (!stopButton || !isVisibleElement(stopButton)) {
+    if (!stopButton || !isVisibleElement(stopButton) || isPointerBlocked(stopButton)) {
       const scopedBtns = safeQueryAll(composerScope, 'button, [role="button"]').filter((b) => isComposerActionButton(b, input));
       stopButton = scopedBtns.find(matchStop) || null;
       if (!stopButton && composerScope !== doc) {
@@ -1025,7 +1069,7 @@
     if (!doc) return { busy: false, toolActivity: false, reason: 'no_doc' };
 
     const { stopButton } = findComposerElements(doc, customSelectors);
-    if (stopButton && isVisibleElement(stopButton)) {
+    if (stopButton && isVisibleElement(stopButton) && !isPointerBlocked(stopButton)) {
       return { busy: true, toolActivity: false, reason: 'stop_button_visible' };
     }
 

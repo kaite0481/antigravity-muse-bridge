@@ -835,11 +835,11 @@ export class ExtensionWsHub extends EventEmitter {
     );
   }
 
-  createDesktopConversation(payload = {}, timeoutMs = 8000) {
+  _sendDesktopRelayRpc(type, payload = {}, timeoutMs = 10000, timeoutMsg = 'Timed out waiting for Desktop Relay response') {
     if (!this.isDesktopRelayConnected()) {
       return Promise.resolve({ ok: false, skipped: true, reason: 'desktop_relay_offline' });
     }
-    const envelope = createEnvelope('daemon.desktop_new_conversation', payload);
+    const envelope = createEnvelope(type, payload);
     return new Promise((resolve) => {
       let settled = false;
       const onResponse = (resp) => {
@@ -847,23 +847,64 @@ export class ExtensionWsHub extends EventEmitter {
         settled = true;
         clearTimeout(timer);
         this.off('relay_response', onResponse);
-        resolve(resp.ok ? { ok: true, ...(resp.data || {}) } : { ok: false, error: resp.error || 'Failed to create conversation' });
+        resolve(
+          resp.ok
+            ? { ok: true, ...(resp.data || {}) }
+            : { ok: false, ...(resp.data || {}), error: resp.error || `Desktop Relay "${type}" failed` }
+        );
       };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         this.off('relay_response', onResponse);
-        resolve({ ok: false, error: 'Timed out creating Desktop conversation' });
+        resolve({ ok: false, error: timeoutMsg });
       }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
       this.on('relay_response', onResponse);
       const sent = this.sendDesktopRelayEnvelope(envelope);
       if (!sent && !settled) {
         settled = true;
         clearTimeout(timer);
         this.off('relay_response', onResponse);
-        resolve({ ok: false, error: 'Failed sending create conversation request to Desktop Relay' });
+        resolve({ ok: false, error: `Failed sending ${type} request to Desktop Relay` });
       }
     });
+  }
+
+  steerDesktopTask(payload = {}, timeoutMs = 15000) {
+    return this._sendDesktopRelayRpc(
+      WS_TYPES.DAEMON_DESKTOP_STEER,
+      payload,
+      timeoutMs,
+      'Timed out steering active Desktop conversation'
+    );
+  }
+
+  stopDesktopConversations(payload = {}, timeoutMs = 20000) {
+    return this._sendDesktopRelayRpc(
+      WS_TYPES.DAEMON_DESKTOP_STOP,
+      payload,
+      timeoutMs,
+      'Timed out verifying Desktop conversation stop'
+    );
+  }
+
+  inspectDesktopConversations(payload = {}, timeoutMs = 10000) {
+    return this._sendDesktopRelayRpc(
+      WS_TYPES.DAEMON_DESKTOP_INSPECT,
+      payload,
+      timeoutMs,
+      'Timed out inspecting Desktop conversations'
+    );
+  }
+
+  createDesktopConversation(payload = {}, timeoutMs = 8000) {
+    return this._sendDesktopRelayRpc(
+      'daemon.desktop_new_conversation',
+      payload,
+      timeoutMs,
+      'Timed out creating Desktop conversation'
+    );
   }
 
   close() {

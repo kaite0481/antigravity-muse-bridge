@@ -809,22 +809,25 @@ describe('Bridge Daemon: Reverse Orchestrator (Goal 2, #14 Manual Edge + Echo Pr
       });
       await waitForCondition(() => injectedMessages.some((m) => m.includes('lockState=REVERSE_BUSY')));
 
-      // Send /agy stop while REVERSE_BUSY
+      // Send /agy stop while REVERSE_BUSY (v3.3.0: honest stop releases cleanly to IDLE without ABORTED deadlock & preserves conversation!)
       ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
         source: 'extension_user',
         triggerMessageId: 'ctrl_stop_7',
         rawText: '/agy stop',
       });
       await waitForCondition(() => injectedMessages.some((m) => m.includes('Stopped active task')));
-      assert.equal(daemon.stateMachine.lockState, 'ABORTED');
+      assert.equal(daemon.stateMachine.lockState, 'IDLE');
+      assert.ok(daemon.reverseManager.getConversationsMap()['AGY-Bridge']?.id, 'stop must preserve bound conversation');
 
-      // Send /agy reset to recover to IDLE
+      // Send /agy reset (v3.3.0: keeps bound conversation intact!)
       ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
         source: 'extension_user',
         triggerMessageId: 'ctrl_reset_8',
         rawText: '/agy reset',
       });
-      await waitForCondition(() => daemon.stateMachine.lockState === 'IDLE');
+      await waitForCondition(() => injectedMessages.some((m) => m.includes('Bridge reset to IDLE')));
+      assert.equal(daemon.stateMachine.lockState, 'IDLE');
+      assert.ok(daemon.reverseManager.getConversationsMap()['AGY-Bridge']?.id, 'reset must preserve bound conversation');
 
       // 7. auth_required produces actionable [AGY-ERR] guidance
       modeBehavior = 'auth_required';
@@ -1035,7 +1038,7 @@ describe('Bridge Daemon: Cross-Component Seam Regressions (#25)', () => {
       });
       await waitForCondition(() => injected.some((m) => m.includes('Stopped active task')));
       assert.equal(executor.calls.length, 0);
-      assert.equal(daemon.stateMachine.lockState, 'ABORTED');
+      assert.equal(daemon.stateMachine.lockState, 'IDLE');
 
       // Also verify parseSlashCommand supports /agy abort and /agy cancel directly
       assert.equal(parseSlashCommand('/agy abort').command, 'stop');
@@ -1581,14 +1584,15 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
       assert.equal(cleared.json.ok, true);
       assert.deepEqual(daemon1.reverseManager.getConversationsMap(), {});
 
-      // 5. ext.page_loaded clears cached conversation context when IDLE
+      // 5. v3.3.0 STRICT STICKY CONVERSATION: ext.page_loaded MUST PRESERVE cached conversation context!
       daemon1.reverseManager.setConversationForSideChat('AGY-Bridge', {
-        id: 'stale-conv',
+        id: 'sticky-conv-001',
         mode: 'auto',
         cwd: daemon1.store.getConfig().reverse.defaultCwd,
       });
       ext1.send('ext.page_loaded', { sideChatName: 'AGY-Bridge', sideChatMatched: true });
-      await waitForCondition(() => Object.keys(daemon1.reverseManager.getConversationsMap()).length === 0);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(daemon1.reverseManager.getConversationsMap()['AGY-Bridge']?.id, 'sticky-conv-001');
     } finally {
       await relay.close();
       await ext1.close();
@@ -1700,6 +1704,266 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
       assert.ok(injected.some((m) => m.includes('Clean final summary from Antigravity.')));
       assert.ok(activityEvents.length >= 1, 'Expected daemon.bridge_activity events');
     } finally {
+      await ext.close();
+      await daemon.stop();
+    }
+  });
+
+  it('v3.3.0: enforces strict sticky conversation (across mode/cwd/stop/reset/page_loaded), mid-run steering, workspace aliases, honest stop & ground-truth audit', async () => {
+    const homeDir = makeTempHome();
+    const wsAlpha = path.join(homeDir, 'WorkspaceAlpha');
+    const wsBeta = path.join(homeDir, 'WorkspaceBeta');
+    fs.mkdirSync(wsAlpha, { recursive: true });
+    fs.mkdirSync(wsBeta, { recursive: true });
+
+    const daemon = await createBridgeServer({
+      homeDir,
+      port: 0,
+      agyHealthChecker: async () => ({ ok: true, installed: true, authenticated: true, version: 'mock' }),
+      pingIntervalMs: 0,
+      sseKeepaliveMs: 60000,
+    });
+    await daemon.start();
+    const authHeaders = { Authorization: `Bearer ${daemon.token}` };
+
+    await httpReq(daemon.url, 'PUT', '/api/v1/config', {
+      headers: authHeaders,
+      body: {
+        reverse: {
+          executorBackend: 'desktop',
+          defaultCwd: wsAlpha,
+          allowedWorkspaces: [wsAlpha, wsBeta],
+          allowMuseModeOverride: true,
+        },
+      },
+    });
+
+    const ext = await connectMockExtension(daemon.port, daemon.token);
+    const relay = await connectMockDesktopRelay(daemon.port, daemon.token);
+    const injected = [];
+    const dispatches = [];
+    const steers = [];
+    const stops = [];
+    const inspects = [];
+    let activeTaskId = null;
+    let nextStopAllStopped = false;
+
+    ext.onMessage((msg) => {
+      if (msg.type === WS_TYPES.DAEMON_CMD && msg.payload.cmd === 'inject_message') {
+        injected.push(msg.payload.args.text);
+        ext.send(WS_TYPES.EXT_RESPONSE, { replyTo: msg.id, ok: true, data: { injected: true } });
+      }
+    });
+
+    relay.onMessage((msg) => {
+      if (msg.type === WS_TYPES.DAEMON_DESKTOP_DISPATCH) {
+        dispatches.push(msg.payload);
+        activeTaskId = msg.payload.taskId;
+        const convId = msg.payload.conversationId || `sticky-conv-${dispatches.length}`;
+        relay.send(WS_TYPES.RELAY_RESPONSE, { replyTo: msg.id, ok: true, data: { accepted: true, taskId: activeTaskId } });
+        relay.send(WS_TYPES.RELAY_TASK_PROGRESS, {
+          taskId: activeTaskId,
+          conversationId: convId,
+          type: 'init',
+          summary: `Started ${convId}`,
+        });
+        if (!msg.payload.prompt.includes('HOLD_RUNNING')) {
+          setTimeout(() => {
+            relay.send(WS_TYPES.RELAY_TASK_COMPLETE, {
+              taskId: msg.payload.taskId,
+              ok: true,
+              status: 'completed',
+              output: `DONE:${convId}:${msg.payload.prompt}`,
+              conversationId: convId,
+              runState: 'RUN_STATE_IDLE',
+              audit: {
+                totalToolCalls: 2,
+                totalCommandsRun: 1,
+                filesReadCount: 1,
+                filesTouched: [],
+                commandsRun: [{ command: 'dir', exitCode: 0 }],
+                recentActions: [{ name: 'run_command', target: 'dir', exitCode: 0 }],
+              },
+              otherRunningConversations: [],
+              durationMs: 1200,
+            });
+          }, 25);
+        }
+      } else if (msg.type === WS_TYPES.DAEMON_DESKTOP_STEER) {
+        steers.push(msg.payload);
+        relay.send(WS_TYPES.RELAY_RESPONSE, {
+          replyTo: msg.id,
+          ok: true,
+          data: {
+            steered: true,
+            conversationId: msg.payload.conversationId,
+            runState: 'RUN_STATE_RUNNING',
+            activeTaskBound: true,
+          },
+        });
+      } else if (msg.type === WS_TYPES.DAEMON_DESKTOP_STOP) {
+        stops.push(msg.payload);
+        relay.send(WS_TYPES.RELAY_RESPONSE, {
+          replyTo: msg.id,
+          ok: true,
+          data: {
+            allStopped: nextStopAllStopped,
+            hadRunningTargets: true,
+            verifiedAt: new Date().toISOString(),
+            targets: [
+              {
+                conversationId: 'sticky-conv-1',
+                shortId: 'sticky-c',
+                title: '[Muse] HOLD_RUNNING scan',
+                runState: nextStopAllStopped ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING',
+                stopped: nextStopAllStopped,
+                lastAction: 'run_command(HipsMain.exe)',
+              },
+            ],
+          },
+        });
+      } else if (msg.type === WS_TYPES.DAEMON_DESKTOP_INSPECT) {
+        inspects.push(msg.payload);
+        relay.send(WS_TYPES.RELAY_RESPONSE, {
+          replyTo: msg.id,
+          ok: true,
+          data: {
+            inspectedAt: new Date().toISOString(),
+            boundConversation: {
+              conversationId: msg.payload.boundConversationId || 'sticky-conv-1',
+              shortId: 'sticky-c',
+              title: '[Muse] HOLD_RUNNING scan',
+              runState: 'RUN_STATE_RUNNING',
+              running: true,
+              totalToolCalls: 3,
+              totalCommandsRun: 2,
+              filesTouchedCount: 0,
+              filesTouched: [],
+              recentActions: [{ name: 'run_command', target: 'HipsMain.exe -scan', exitCode: 0 }],
+              lastAction: 'run_command(HipsMain.exe -scan)',
+            },
+            runningConversations: [
+              {
+                conversationId: 'sticky-conv-1',
+                shortId: 'sticky-c',
+                title: '[Muse] HOLD_RUNNING scan',
+                runState: 'RUN_STATE_RUNNING',
+                totalToolCalls: 3,
+                totalCommandsRun: 2,
+                filesTouchedCount: 0,
+                lastAction: 'run_command(HipsMain.exe -scan)',
+              },
+            ],
+            recentConversations: [],
+            activeRelayTaskIds: activeTaskId ? [activeTaskId] : [],
+          },
+        });
+      }
+    });
+
+    try {
+      await ext.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+      await relay.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+      ext.send(WS_TYPES.EXT_HELLO, { sideChatName: 'AGY-Bridge', sideChatMatched: true });
+      relay.send(WS_TYPES.RELAY_HELLO, { version: '2.2.0', hasAgentApi: true });
+      await waitForCondition(() => daemon.wsHub.isDesktopRelayConnected());
+
+      // 1. Start a long-running task (creates sticky-conv-1)
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_muse',
+        triggerMessageId: 'muse:hold-1',
+        sideChatName: 'AGY-Bridge',
+        command: { kind: 'muse_cmd', action: 'run', prompt: 'HOLD_RUNNING scan virus', mode: 'auto' },
+        prompt: 'HOLD_RUNNING scan virus',
+      });
+      await waitForCondition(() => daemon.stateMachine.lockState === 'REVERSE_BUSY' && dispatches.length === 1);
+      await waitForCondition(() => daemon.reverseManager.getConversationsMap()['AGY-Bridge']?.id === 'sticky-conv-1');
+
+      // 2. Mid-run steering while REVERSE_BUSY: follow-up injects into sticky-conv-1 (ZERO new conversations!)
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_muse',
+        triggerMessageId: 'muse:steer-1',
+        sideChatName: 'AGY-Bridge',
+        command: { kind: 'muse_cmd', action: 'run', prompt: '不要乱删东西，只是检测', mode: 'plan', cwd: 'WorkspaceBeta' },
+        prompt: '不要乱删东西，只是检测',
+        mode: 'plan',
+        cwd: 'WorkspaceBeta',
+      });
+      await waitForCondition(() => steers.length === 1);
+      assert.equal(dispatches.length, 1, 'Mid-run steer MUST NOT dispatch a second conversation');
+      assert.equal(steers[0].conversationId, 'sticky-conv-1');
+      assert.equal(steers[0].cwd, wsBeta, 'Short folder alias WorkspaceBeta must resolve cleanly');
+      await waitForCondition(() => injected.some((m) => m.includes('实时注入正在运行的 Antigravity 对话')));
+
+      // 3. Ground-truth inspect while running (both via Muse action and HTTP GET /api/v1/reverse/inspect)
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_muse',
+        triggerMessageId: 'muse:inspect-1',
+        sideChatName: 'AGY-Bridge',
+        command: { kind: 'control', action: 'inspect', controlAction: 'inspect' },
+        controlAction: 'inspect',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('正在运行') && m.includes('HipsMain.exe')));
+
+      const httpInspect = await httpReq(daemon.url, 'GET', '/api/v1/reverse/inspect', { headers: authHeaders });
+      assert.equal(httpInspect.status, 200);
+      assert.equal(httpInspect.json.desktop.runningConversations.length, 1);
+
+      // 4. Honest Soft-Stop when Antigravity STILL RUN_STATE_RUNNING -> MUST warn (NEVER lie!), preserve conversation, stay IDLE!
+      injected.length = 0;
+      nextStopAllStopped = false;
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_muse',
+        triggerMessageId: 'muse:stop-unconfirmed',
+        sideChatName: 'AGY-Bridge',
+        command: { kind: 'control', action: 'stop', controlAction: 'stop' },
+        controlAction: 'stop',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('仍在运行中，尚未完全停止')));
+      assert.equal(daemon.stateMachine.lockState, 'IDLE', 'Soft-stop must NOT deadlock into ABORTED');
+      assert.equal(daemon.reverseManager.getConversationsMap()['AGY-Bridge']?.id, 'sticky-conv-1');
+
+      // 5. Switch workspace via `/agy cwd WorkspaceAlpha` -> keeps SAME sticky-conv-1!
+      injected.length = 0;
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_user',
+        triggerMessageId: 'user:cwd-1',
+        sideChatName: 'AGY-Bridge',
+        rawText: '/agy cwd WorkspaceAlpha',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('已切换当前工作目录为') && m.includes('未新开对话')));
+      assert.equal(daemon.reverseManager.getConversationsMap()['AGY-Bridge']?.id, 'sticky-conv-1');
+      assert.equal(daemon.reverseManager.getActiveCwdForSideChat('AGY-Bridge'), wsAlpha);
+
+      // 6. Next normal task (even with different mode!) STILL reuses sticky-conv-1 AND appends [真实执行审计]!
+      injected.length = 0;
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_muse',
+        triggerMessageId: 'muse:followup-after-stop',
+        sideChatName: 'AGY-Bridge',
+        command: { kind: 'muse_cmd', action: 'run', prompt: '确认只读结果', mode: 'plan' },
+        prompt: '确认只读结果',
+        mode: 'plan',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('DONE:sticky-conv-1:确认只读结果')));
+      assert.equal(dispatches.length, 2);
+      assert.equal(dispatches[1].conversationId, 'sticky-conv-1', 'Must strictly reuse sticky-conv-1 across stop/cwd/mode!');
+      assert.ok(injected.some((m) => m.includes('[真实执行审计 · transcript.jsonl 底层核验]')));
+
+      // 7. ONLY explicit `/agy new` clears the binding and opens a brand-new conversation!
+      injected.length = 0;
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_user',
+        triggerMessageId: 'user:new-conv-explicit',
+        sideChatName: 'AGY-Bridge',
+        rawText: '/agy new 全新独立任务',
+      });
+      await waitForCondition(() => dispatches.length === 3);
+      assert.equal(dispatches[2].newConversation, true);
+      assert.equal(dispatches[2].conversationId, undefined);
+      await waitForCondition(() => injected.some((m) => m.includes('DONE:sticky-conv-3:全新独立任务')));
+    } finally {
+      await relay.close();
       await ext.close();
       await daemon.stop();
     }

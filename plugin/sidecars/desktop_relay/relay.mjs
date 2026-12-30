@@ -8,6 +8,14 @@
  * `ANTIGRAVITY_PROJECT_ID`) and connects outbound to the local Muse Bridge Daemon
  * over `ws://127.0.0.1:18790/ws/desktop-relay?token=<token>`.
  *
+ * v2.2.0:
+ * - Mid-run steering (`daemon.desktop_steer`) into the active running conversation
+ * - Honest soft-stop (`daemon.desktop_stop`) injecting an urgent stop directive +
+ *   verifying true `GetConversation` runState across all active [Muse] conversations
+ * - Ground-truth inspection (`daemon.desktop_inspect`) returning real runStates +
+ *   `transcript.jsonl` tool calls, commands, exit codes, and files touched
+ * - Structured execution audit attached to every task completion & live progress push
+ *
  * SECURITY: `ANTIGRAVITY_CSRF_TOKEN` NEVER leaves this process and is NEVER logged.
  */
 
@@ -18,11 +26,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildAgentApiSendArgs,
+  formatLiveTelemetrySummary,
   readConversationTranscript,
   resolveProjectIdForCwd,
 } from './transcript-reader.mjs';
 
-const RELAY_VERSION = '2.1.0';
+const RELAY_VERSION = '2.2.0';
 const BRIDGE_WS_BASE = (
   process.env.MUSE_BRIDGE_WS_URL || 'ws://127.0.0.1:18790/ws/desktop-relay'
 ).replace(/\/+$/, '');
@@ -39,7 +48,7 @@ const AGENTAPI_EXE = process.env.ANTIGRAVITY_AGENTAPI_EXE || '';
 const DEFAULT_PROJECT_ID = process.env.ANTIGRAVITY_PROJECT_ID || '';
 
 const POLL_INTERVAL_MS = 1200;
-const activeTasks = new Map(); // taskId -> { aborted: boolean, conversationId: string | null }
+const activeTasks = new Map(); // taskId -> taskState
 
 function log(level, ...parts) {
   const line = `[desktop-relay] [${new Date().toISOString()}] [${level}] ${parts.join(' ')}\n`;
@@ -87,6 +96,20 @@ function makeTitle(prompt) {
   const single = String(prompt || '').replace(/\s+/g, ' ').trim();
   const snippet = single.length > 42 ? `${single.slice(0, 42)}…` : single || 'Remote Task';
   return `[Muse] ${snippet}`;
+}
+
+function buildEffectivePrompt(prompt, { cwd = '', mode = '', isSteer = false } = {}) {
+  const headerLines = [];
+  if (isSteer) {
+    headerLines.push('[用户/Muse 实时追问/纠偏指令 — 请立即在当前对话中按此最新要求调整执行，勿无视前文上下文]');
+  }
+  if (mode === 'plan') {
+    headerLines.push('[只读计划模式 — 请勿修改文件或执行破坏性命令]');
+  }
+  if (cwd) {
+    headerLines.push(`[工作目录: ${cwd}]`);
+  }
+  return headerLines.length > 0 ? `${headerLines.join('\n')}\n${prompt}` : prompt;
 }
 
 async function callConversationService(method, payload) {
@@ -192,17 +215,118 @@ function isConversationGoneError(err) {
   );
 }
 
-async function verifyConversationActive(conversationId) {
+async function getConversationInfo(conversationId) {
   try {
     const res = await callConversationService('GetConversation', { conversationId });
     const conv = res?.conversation || res;
-    if (!conv || !conv.id) return false;
-    if (conv.annotations?.archived === true) return false;
-    return true;
+    if (!conv || !conv.id) return { exists: false, archived: false, runState: 'UNKNOWN', conv: null };
+    return {
+      exists: true,
+      archived: conv.annotations?.archived === true,
+      runState: conv.state?.runState || 'RUN_STATE_IDLE',
+      title: conv.annotations?.title || conv.state?.summary || '',
+      summary: conv.state?.summary || '',
+      updateTime: conv.state?.updateTime || null,
+      projectId: conv.metadata?.projectId || null,
+      conv,
+    };
   } catch (err) {
-    log('WARN', `Pre-check GetConversation(${conversationId}) failed: ${err.message}`);
+    return {
+      exists: false,
+      archived: false,
+      runState: 'UNKNOWN',
+      error: err.message,
+      conv: null,
+    };
+  }
+}
+
+async function verifyConversationActive(conversationId) {
+  const info = await getConversationInfo(conversationId);
+  if (!info.exists || info.archived) {
+    if (info.error) {
+      log('WARN', `Pre-check GetConversation(${conversationId}) failed: ${info.error}`);
+    }
     return false;
   }
+  return true;
+}
+
+function buildConversationSnapshot(conv, { includeAudit = true } = {}) {
+  const id = conv?.id || conv?.conversationId || '';
+  const runState = conv?.state?.runState || conv?.runState || 'RUN_STATE_IDLE';
+  const title = conv?.annotations?.title || conv?.title || conv?.state?.summary || '';
+  const summary = conv?.state?.summary || conv?.summary || '';
+  const updateTime = conv?.state?.updateTime || conv?.updateTime || null;
+  const projectId = conv?.metadata?.projectId || conv?.projectId || null;
+
+  let audit = null;
+  let lastReplySnippet = '';
+  if (includeAudit && id) {
+    const tr = readConversationTranscript(APP_DATA_DIR, id);
+    audit = tr.audit;
+    lastReplySnippet = (tr.replyText || '').slice(0, 220);
+  }
+
+  return {
+    conversationId: id,
+    shortId: id ? id.slice(0, 8) : '',
+    title,
+    summary,
+    runState,
+    running: runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING',
+    updateTime,
+    projectId,
+    totalToolCalls: audit?.totalToolCalls || 0,
+    totalCommandsRun: audit?.totalCommandsRun || 0,
+    filesTouchedCount: (audit?.filesTouched || []).length,
+    filesTouched: (audit?.filesTouched || []).slice(0, 8),
+    commandsRun: (audit?.commandsRun || []).slice(-5),
+    recentActions: (audit?.recentActions || []).slice(-6),
+    lastAction: audit?.lastActionSummary || '',
+    lastUserInput: audit?.lastUserInput || '',
+    lastActivityAt: audit?.lastActivityAt || updateTime,
+    lastReplySnippet,
+  };
+}
+
+function isMuseReverseConversation(conv) {
+  if (!conv || !conv.id) return false;
+  const mTags = Array.isArray(conv.metadata?.tags) ? conv.metadata.tags : [];
+  const aTags = Array.isArray(conv.annotations?.tags) ? conv.annotations.tags : [];
+  const allTags = new Set([...mTags, ...aTags]);
+  if (allTags.has('muse-bridge') && allTags.has('reverse')) return true;
+  const title = String(conv.annotations?.title || conv.state?.summary || '').trim();
+  return /^\[Muse\]/i.test(title);
+}
+
+async function listMuseBridgeConversations(pageSize = 20) {
+  try {
+    const res = await callConversationService('ListConversations', {
+      pageSize: Math.max(pageSize, 30),
+      tags: ['muse-bridge'],
+      includeArchived: false,
+    });
+    const raw = Array.isArray(res?.conversations) ? res.conversations : [];
+    // Strict client-side filter so stop/inspect NEVER touch non-[Muse] developer conversations!
+    return raw.filter(isMuseReverseConversation).slice(0, pageSize);
+  } catch (err) {
+    log('WARN', `ListConversations(tags=[muse-bridge]) failed: ${err.message}`);
+    return [];
+  }
+}
+
+async function findOtherRunningMuseConversations(excludeConvId = null) {
+  const list = await listMuseBridgeConversations(20);
+  const others = [];
+  for (const conv of list) {
+    if (!conv?.id || (excludeConvId && conv.id === excludeConvId)) continue;
+    const rs = conv.state?.runState || 'RUN_STATE_IDLE';
+    if (rs === 'RUN_STATE_RUNNING' || rs === 'RUN_STATE_CANCELLING') {
+      others.push(buildConversationSnapshot(conv, { includeAudit: true }));
+    }
+  }
+  return others;
 }
 
 async function handleDesktopDispatch(ws, msg) {
@@ -225,15 +349,29 @@ async function handleDesktopDispatch(ws, msg) {
   }
 
   const startedAt = Date.now();
-  const taskState = { aborted: false, conversationId: requestedConvId };
+  const taskState = {
+    aborted: false,
+    stopRequested: false,
+    stopVerified: false,
+    conversationId: requestedConvId,
+    projectId: null,
+    baselineStepIndex: -1,
+    replyAfterStepIndex: -1,
+    lastSteerAt: 0,
+    sawRunningAfterSteer: false,
+    deadline: startedAt + timeoutMs,
+    startedAt,
+    steers: [],
+  };
   activeTasks.set(taskId, taskState);
 
-  const emitProgress = (type, summary, conversationId) => {
+  const emitProgress = (type, summary, conversationId, telemetry = null) => {
     sendEnvelope(ws, 'relay.task_progress', {
       taskId,
       conversationId: conversationId || taskState.conversationId,
       type,
       summary,
+      ...(telemetry ? { telemetry } : {}),
     });
   };
 
@@ -245,12 +383,8 @@ async function handleDesktopDispatch(ws, msg) {
     const projectId = resolveProjectIdForCwd(cwd, PROJECTS_DIR, DEFAULT_PROJECT_ID, {
       fallbackCwd: readDefaultCwdFromBridgeConfig(),
     });
-    const effectivePrompt =
-      mode === 'plan'
-        ? `[只读计划模式 — 请勿修改文件或执行破坏性命令]\n${prompt}`
-        : cwd
-          ? `[工作目录: ${cwd}]\n${prompt}`
-          : prompt;
+    taskState.projectId = projectId;
+    const effectivePrompt = buildEffectivePrompt(prompt, { cwd, mode, isSteer: false });
 
     const createFreshDesktopConversation = async (reasonNote = '') => {
       const normalizedModel = normalizeDesktopModel(model);
@@ -311,7 +445,6 @@ async function handleDesktopDispatch(ws, msg) {
     };
 
     let conversationId = null;
-    let baselineStepIndex = -1;
     let reusedExisting = false;
 
     if (requestedConvId && !newConversation && AGENTAPI_EXE) {
@@ -319,7 +452,8 @@ async function handleDesktopDispatch(ws, msg) {
       if (stillAlive) {
         try {
           const before = readConversationTranscript(APP_DATA_DIR, requestedConvId);
-          baselineStepIndex = before.lastStepIndex;
+          taskState.baselineStepIndex = before.lastStepIndex;
+          taskState.replyAfterStepIndex = before.lastStepIndex;
           await sendAgentApiMessage(requestedConvId, effectivePrompt, projectId, { model });
           conversationId = requestedConvId;
           reusedExisting = true;
@@ -341,7 +475,8 @@ async function handleDesktopDispatch(ws, msg) {
       conversationId = await createFreshDesktopConversation(
         requestedConvId && !newConversation ? '原会话已删除或不可用' : '',
       );
-      baselineStepIndex = -1;
+      taskState.baselineStepIndex = -1;
+      taskState.replyAfterStepIndex = -1;
     }
 
     let sawRunning = false;
@@ -349,26 +484,39 @@ async function handleDesktopDispatch(ws, msg) {
     let consecutivePollErrors = 0;
     let recreatedAfterDelete = false;
     let runStartedAt = Date.now();
-    const deadline = startedAt + timeoutMs;
 
-    while (Date.now() < deadline) {
+    while (Date.now() < taskState.deadline) {
       if (taskState.aborted) {
         const partial = readConversationTranscript(APP_DATA_DIR, conversationId, {
-          afterStepIndex: baselineStepIndex,
+          afterStepIndex: taskState.replyAfterStepIndex,
+          auditAfterStepIndex: taskState.baselineStepIndex,
         });
+        const info = await getConversationInfo(conversationId);
+        const stillRunning =
+          info.runState === 'RUN_STATE_RUNNING' || info.runState === 'RUN_STATE_CANCELLING';
         sendEnvelope(ws, 'relay.task_complete', {
           taskId,
           ok: false,
           status: 'aborted',
           output: partial.replyText || '',
           conversationId,
+          runState: info.runState,
+          stopVerified: !stillRunning,
+          audit: partial.audit,
           durationMs: Date.now() - startedAt,
-          error: '已停止等待桌面端会话；若会话仍在执行，请在 Antigravity 桌面左侧对话中点击停止',
+          error: stillRunning
+            ? `已停止等待，但 Antigravity 桌面会话 (${conversationId.slice(0, 8)}) 实测仍为 ${info.runState}，尚未完全停止`
+            : `已核实 Antigravity 桌面会话 (${conversationId.slice(0, 8)}) 已停止 (${info.runState})`,
         });
         return;
       }
 
       await sleep(POLL_INTERVAL_MS);
+
+      // Pause normal completion while an explicit desktop_stop verification is running
+      if (taskState.stopRequested && !taskState.aborted) {
+        continue;
+      }
 
       let runState = 'RUN_STATE_RUNNING';
       let pollDeleted = false;
@@ -397,7 +545,9 @@ async function handleDesktopDispatch(ws, msg) {
           consecutivePollErrors = 0;
           sawRunning = false;
           lastToolCount = 0;
-          baselineStepIndex = -1;
+          taskState.baselineStepIndex = -1;
+          taskState.replyAfterStepIndex = -1;
+          taskState.lastSteerAt = 0;
           runStartedAt = Date.now();
           conversationId = await createFreshDesktopConversation('原会话已删除');
           continue;
@@ -408,6 +558,7 @@ async function handleDesktopDispatch(ws, msg) {
           status: 'error',
           output: '',
           conversationId: null,
+          conversationDeleted: true,
           durationMs: Date.now() - startedAt,
           error: 'Antigravity 桌面端当前会话已被删除，已自动释放状态锁；再次发送指令将自动创建新对话。',
         });
@@ -416,27 +567,50 @@ async function handleDesktopDispatch(ws, msg) {
 
       if (runState === 'RUN_STATE_RUNNING') {
         sawRunning = true;
-      }
-
-      const transcript = readConversationTranscript(APP_DATA_DIR, conversationId, {
-        afterStepIndex: baselineStepIndex,
-      });
-
-      if (transcript.toolSteps.length > lastToolCount) {
-        lastToolCount = transcript.toolSteps.length;
-        if (transcript.lastProgressSummary) {
-          emitProgress('tool', transcript.lastProgressSummary, conversationId);
+        if (taskState.lastSteerAt > 0) {
+          taskState.sawRunningAfterSteer = true;
         }
       }
 
+      const transcript = readConversationTranscript(APP_DATA_DIR, conversationId, {
+        afterStepIndex: taskState.replyAfterStepIndex,
+        auditAfterStepIndex: taskState.baselineStepIndex,
+      });
+
+      if (transcript.audit.totalToolCalls > lastToolCount || transcript.toolSteps.length > lastToolCount) {
+        lastToolCount = Math.max(transcript.audit.totalToolCalls, transcript.toolSteps.length);
+        const liveSummary = formatLiveTelemetrySummary(transcript.audit, {
+          conversationId,
+          runState,
+          elapsedMs: Date.now() - startedAt,
+        });
+        emitProgress('tool', transcript.lastProgressSummary || liveSummary, conversationId, {
+          runState,
+          liveSummary,
+          totalToolCalls: transcript.audit.totalToolCalls,
+          totalCommandsRun: transcript.audit.totalCommandsRun,
+          filesTouchedCount: transcript.audit.filesTouched.length,
+          recentActions: transcript.audit.recentActions.slice(-5),
+          lastAction: transcript.audit.lastActionSummary,
+        });
+      }
+
       if (runState === 'RUN_STATE_CANCELLING') {
-        emitProgress('status', '桌面端会话正在取消...', conversationId);
+        emitProgress('status', '桌面端会话正在取消...', conversationId, { runState });
         continue;
       }
 
       const elapsed = Date.now() - runStartedAt;
+      const sinceSteer = taskState.lastSteerAt > 0 ? Date.now() - taskState.lastSteerAt : Infinity;
+      const steerSettled =
+        taskState.lastSteerAt === 0 ||
+        taskState.sawRunningAfterSteer ||
+        transcript.replyText.length > 0 ||
+        sinceSteer >= 6000;
+
       const readyToFinish =
         runState === 'RUN_STATE_IDLE' &&
+        steerSettled &&
         (sawRunning || transcript.replyText.length > 0 || elapsed >= 15000);
 
       if (readyToFinish) {
@@ -445,12 +619,22 @@ async function handleDesktopDispatch(ws, msg) {
           await sleep(400);
         }
         const finalTranscript = readConversationTranscript(APP_DATA_DIR, conversationId, {
-          afterStepIndex: baselineStepIndex,
+          afterStepIndex: taskState.replyAfterStepIndex,
+          auditAfterStepIndex: taskState.baselineStepIndex,
         });
+        const otherRunning = await findOtherRunningMuseConversations(conversationId);
         emitProgress(
           'output',
-          `桌面端会话完成 (${finalTranscript.replyText.length} 字符)`,
+          `桌面端会话完成 (${finalTranscript.replyText.length} 字符 · 共 ${finalTranscript.audit.totalToolCalls} 次真实工具调用)`,
           conversationId,
+          {
+            runState: 'RUN_STATE_IDLE',
+            totalToolCalls: finalTranscript.audit.totalToolCalls,
+            totalCommandsRun: finalTranscript.audit.totalCommandsRun,
+            filesTouchedCount: finalTranscript.audit.filesTouched.length,
+            recentActions: finalTranscript.audit.recentActions.slice(-5),
+            lastAction: finalTranscript.audit.lastActionSummary,
+          },
         );
         sendEnvelope(ws, 'relay.task_complete', {
           taskId,
@@ -458,6 +642,10 @@ async function handleDesktopDispatch(ws, msg) {
           status: 'completed',
           output: finalTranscript.replyText || '(Antigravity 桌面会话已完成，未检测到文本回复)',
           conversationId,
+          runState: 'RUN_STATE_IDLE',
+          audit: finalTranscript.audit,
+          otherRunningConversations: otherRunning,
+          steeredCount: taskState.steers.length,
           durationMs: Date.now() - startedAt,
         });
         return;
@@ -465,16 +653,20 @@ async function handleDesktopDispatch(ws, msg) {
     }
 
     const partial = readConversationTranscript(APP_DATA_DIR, conversationId, {
-      afterStepIndex: baselineStepIndex,
+      afterStepIndex: taskState.replyAfterStepIndex,
+      auditAfterStepIndex: taskState.baselineStepIndex,
     });
+    const info = await getConversationInfo(conversationId);
     sendEnvelope(ws, 'relay.task_complete', {
       taskId,
       ok: false,
       status: 'timeout',
       output: partial.replyText || '',
       conversationId,
+      runState: info.runState,
+      audit: partial.audit,
       durationMs: Date.now() - startedAt,
-      error: `Antigravity 桌面会话执行超时 (${Math.round(timeoutMs / 1000)}s)`,
+      error: `Antigravity 桌面会话执行超时 (${Math.round(timeoutMs / 1000)}s，当前真实状态: ${info.runState})`,
     });
   } catch (err) {
     sendEnvelope(ws, 'relay.task_complete', {
@@ -488,6 +680,300 @@ async function handleDesktopDispatch(ws, msg) {
     });
   } finally {
     activeTasks.delete(taskId);
+  }
+}
+
+async function handleDesktopSteer(ws, msg) {
+  const payload = msg.payload || {};
+  const taskId = payload.taskId ? String(payload.taskId).trim() : '';
+  const prompt = String(payload.prompt || '').trim();
+  const cwd = payload.cwd || '';
+  const mode = String(payload.mode || '').trim();
+  const model = payload.model || '';
+  const requestedConvId = payload.conversationId ? String(payload.conversationId).trim() : '';
+
+  try {
+    if (!prompt) {
+      throw new Error('Steer prompt is empty');
+    }
+
+    let taskState = taskId ? activeTasks.get(taskId) : null;
+    // Wait briefly if task was just dispatched and is creating/resolving conversationId
+    if (taskState && !taskState.conversationId) {
+      for (let i = 0; i < 15 && !taskState.conversationId; i += 1) {
+        await sleep(200);
+        taskState = activeTasks.get(taskId) || null;
+      }
+    }
+
+    const targetConvId = taskState?.conversationId || requestedConvId || '';
+    if (!targetConvId) {
+      sendEnvelope(ws, 'relay.response', {
+        replyTo: msg.id || null,
+        ok: false,
+        error: 'No active conversationId available to steer',
+        data: { taskAlreadyFinished: !taskState },
+      });
+      return;
+    }
+
+    // If task already exited before steer arrived, tell daemon so it can cleanly continue on same conversationId
+    if (taskId && !taskState) {
+      sendEnvelope(ws, 'relay.response', {
+        replyTo: msg.id || null,
+        ok: false,
+        error: 'Active poll task already finished before steer arrived',
+        data: { taskAlreadyFinished: true, conversationId: targetConvId },
+      });
+      return;
+    }
+
+    const projectId =
+      resolveProjectIdForCwd(cwd, PROJECTS_DIR, taskState?.projectId || DEFAULT_PROJECT_ID, {
+        fallbackCwd: readDefaultCwdFromBridgeConfig(),
+      }) || taskState?.projectId || DEFAULT_PROJECT_ID;
+
+    // Snapshot transcript step index BEFORE injecting steer so poll loop only accepts post-steer final reply
+    const before = readConversationTranscript(APP_DATA_DIR, targetConvId);
+    if (taskState) {
+      taskState.replyAfterStepIndex = before.lastStepIndex;
+      taskState.lastSteerAt = Date.now();
+      taskState.sawRunningAfterSteer = false;
+      taskState.deadline = Math.max(taskState.deadline, Date.now() + 600000);
+      taskState.steers.push({ ts: new Date().toISOString(), prompt: prompt.slice(0, 200), cwd });
+    }
+
+    const steerContent = buildEffectivePrompt(prompt, { cwd, mode, isSteer: true });
+    await sendAgentApiMessage(targetConvId, steerContent, projectId, { model });
+
+    const info = await getConversationInfo(targetConvId);
+    log('INFO', `Steered active Desktop conversation ${targetConvId} (runState=${info.runState})`);
+
+    if (taskState) {
+      sendEnvelope(ws, 'relay.task_progress', {
+        taskId,
+        conversationId: targetConvId,
+        type: 'steer',
+        summary: `已实时插话纠偏到当前会话 (${targetConvId.slice(0, 8)}): ${prompt.slice(0, 80)}`,
+        telemetry: { runState: info.runState, steered: true },
+      });
+    }
+
+    sendEnvelope(ws, 'relay.response', {
+      replyTo: msg.id || null,
+      ok: true,
+      data: {
+        steered: true,
+        conversationId: targetConvId,
+        runState: info.runState,
+        activeTaskBound: Boolean(taskState),
+      },
+    });
+  } catch (err) {
+    log('WARN', `handleDesktopSteer failed: ${err.message}`);
+    sendEnvelope(ws, 'relay.response', {
+      replyTo: msg.id || null,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function handleDesktopStop(ws, msg) {
+  const payload = msg.payload || {};
+  const taskId = payload.taskId ? String(payload.taskId).trim() : '';
+  const requestedConvId = payload.conversationId ? String(payload.conversationId).trim() : '';
+  const verifyTimeoutMs = Math.max(2000, Math.min(30000, Number(payload.verifyTimeoutMs) || 12000));
+  const stopReason = String(payload.reason || '用户/Muse 请求立即停止当前任务').trim();
+
+  try {
+    const candidateIds = new Set();
+    if (requestedConvId) candidateIds.add(requestedConvId);
+    if (taskId && activeTasks.has(taskId)) {
+      const ts = activeTasks.get(taskId);
+      ts.stopRequested = true;
+      if (ts.conversationId) candidateIds.add(ts.conversationId);
+    }
+    for (const ts of activeTasks.values()) {
+      if (!taskId) ts.stopRequested = true;
+      if (ts.conversationId) candidateIds.add(ts.conversationId);
+    }
+
+    // Also discover ANY orphan/background [Muse] conversations that are actually still running!
+    const allMuseConvs = await listMuseBridgeConversations(20);
+    for (const conv of allMuseConvs) {
+      if (!conv?.id) continue;
+      const rs = conv.state?.runState || 'RUN_STATE_IDLE';
+      if (rs === 'RUN_STATE_RUNNING' || rs === 'RUN_STATE_CANCELLING') {
+        candidateIds.add(conv.id);
+      }
+    }
+
+    const targets = [];
+    for (const cid of candidateIds) {
+      const info = await getConversationInfo(cid);
+      if (!info.exists) continue;
+      const isRunning = info.runState === 'RUN_STATE_RUNNING' || info.runState === 'RUN_STATE_CANCELLING';
+      if (isRunning || cid === requestedConvId) {
+        targets.push({
+          conversationId: cid,
+          shortId: cid.slice(0, 8),
+          title: info.title || info.summary || '',
+          projectId: info.projectId || DEFAULT_PROJECT_ID,
+          initialRunState: info.runState,
+          runState: info.runState,
+          wasRunning: isRunning,
+          injectOk: false,
+          injectError: null,
+        });
+      }
+    }
+
+    const runningTargets = targets.filter((t) => t.wasRunning);
+    const urgentStopMsg =
+      `[紧急停止指令 — 最高优先级]\n` +
+      `${stopReason}。请立即中止一切正在进行或计划中的工具调用、终端命令、扫描与文件修改，不要继续执行未完成步骤！` +
+      `如果已有后台进程/命令由你启动且可安全终止，请立即停止；随后只用 1-2 句话汇报你停在了哪一步、刚才实际执行了什么。`;
+
+    for (const target of runningTargets) {
+      try {
+        await sendAgentApiMessage(target.conversationId, urgentStopMsg, target.projectId);
+        target.injectOk = true;
+        log('INFO', `Injected urgent soft-stop directive into Desktop conversation ${target.conversationId}`);
+      } catch (err) {
+        target.injectOk = false;
+        target.injectError = err instanceof Error ? err.message : String(err);
+        log('WARN', `Failed injecting urgent stop into ${target.conversationId}: ${target.injectError}`);
+      }
+    }
+
+    // Ground-truth poll GetConversation until all running targets reach RUN_STATE_IDLE or timeout
+    if (runningTargets.length > 0) {
+      const pollDeadline = Date.now() + verifyTimeoutMs;
+      while (Date.now() < pollDeadline) {
+        await sleep(1000);
+        let anyStillRunning = false;
+        for (const target of runningTargets) {
+          const info = await getConversationInfo(target.conversationId);
+          target.runState = info.exists ? info.runState : 'DELETED';
+          if (target.runState === 'RUN_STATE_RUNNING' || target.runState === 'RUN_STATE_CANCELLING') {
+            anyStillRunning = true;
+          }
+        }
+        if (!anyStillRunning) break;
+      }
+    }
+
+    // Attach latest ground-truth transcript telemetry to each target
+    for (const target of targets) {
+      const tr = readConversationTranscript(APP_DATA_DIR, target.conversationId);
+      target.stopped = target.runState !== 'RUN_STATE_RUNNING' && target.runState !== 'RUN_STATE_CANCELLING';
+      target.totalToolCalls = tr.audit.totalToolCalls;
+      target.lastAction = tr.audit.lastActionSummary || '';
+      target.lastReplySnippet = (tr.replyText || '').slice(0, 200);
+      target.recentActions = tr.audit.recentActions.slice(-4);
+    }
+
+    const allStopped = targets.every((t) => t.stopped);
+
+    // Mark matching activeTasks aborted so daemon releases cleanly without stale completion races
+    for (const [tid, ts] of activeTasks.entries()) {
+      if (!taskId || tid === taskId || (ts.conversationId && candidateIds.has(ts.conversationId))) {
+        ts.stopVerified = allStopped;
+        ts.aborted = true;
+      }
+    }
+
+    sendEnvelope(ws, 'relay.response', {
+      replyTo: msg.id || null,
+      ok: true,
+      data: {
+        allStopped,
+        hadRunningTargets: runningTargets.length > 0,
+        verifiedAt: new Date().toISOString(),
+        targets,
+      },
+    });
+  } catch (err) {
+    log('WARN', `handleDesktopStop failed: ${err.message}`);
+    sendEnvelope(ws, 'relay.response', {
+      replyTo: msg.id || null,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function handleDesktopInspect(ws, msg) {
+  const payload = msg.payload || {};
+  const boundConversationId = payload.boundConversationId
+    ? String(payload.boundConversationId).trim()
+    : '';
+  const limit = Math.max(1, Math.min(15, Number(payload.limit) || 6));
+
+  try {
+    const list = await listMuseBridgeConversations(20);
+    const byId = new Map();
+    for (const conv of list) {
+      if (conv?.id) byId.set(conv.id, conv);
+    }
+
+    let boundConversation = null;
+    if (boundConversationId) {
+      const info = await getConversationInfo(boundConversationId);
+      if (info.exists && info.conv) {
+        byId.set(boundConversationId, info.conv);
+        boundConversation = buildConversationSnapshot(info.conv, { includeAudit: true });
+        boundConversation.archived = info.archived;
+      } else {
+        boundConversation = {
+          conversationId: boundConversationId,
+          shortId: boundConversationId.slice(0, 8),
+          exists: false,
+          runState: 'NOT_FOUND',
+          running: false,
+        };
+      }
+    }
+
+    const runningConversations = [];
+    const recentConversations = [];
+    const ordered = Array.from(byId.values());
+
+    for (const conv of ordered) {
+      const rs = conv?.state?.runState || 'RUN_STATE_IDLE';
+      const isRunning = rs === 'RUN_STATE_RUNNING' || rs === 'RUN_STATE_CANCELLING';
+      if (isRunning) {
+        runningConversations.push(buildConversationSnapshot(conv, { includeAudit: true }));
+      }
+    }
+
+    for (const conv of ordered.slice(0, limit)) {
+      const isRunning =
+        conv?.state?.runState === 'RUN_STATE_RUNNING' ||
+        conv?.state?.runState === 'RUN_STATE_CANCELLING';
+      const includeAudit = isRunning || conv.id === boundConversationId || recentConversations.length < 3;
+      recentConversations.push(buildConversationSnapshot(conv, { includeAudit }));
+    }
+
+    sendEnvelope(ws, 'relay.response', {
+      replyTo: msg.id || null,
+      ok: true,
+      data: {
+        inspectedAt: new Date().toISOString(),
+        boundConversation,
+        runningConversations,
+        recentConversations,
+        activeRelayTaskIds: Array.from(activeTasks.keys()),
+      },
+    });
+  } catch (err) {
+    log('WARN', `handleDesktopInspect failed: ${err.message}`);
+    sendEnvelope(ws, 'relay.response', {
+      replyTo: msg.id || null,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -633,6 +1119,15 @@ function startRelayLoop() {
           break;
         case 'daemon.desktop_abort':
           handleDesktopAbort(msg);
+          break;
+        case 'daemon.desktop_steer':
+          void handleDesktopSteer(ws, msg);
+          break;
+        case 'daemon.desktop_stop':
+          void handleDesktopStop(ws, msg);
+          break;
+        case 'daemon.desktop_inspect':
+          void handleDesktopInspect(ws, msg);
           break;
         case 'daemon.desktop_new_conversation':
           void handleDesktopNewConversation(ws, msg);

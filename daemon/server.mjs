@@ -181,6 +181,7 @@ function createDesktopRelayAdapter(wsHub, logger) {
         type: payload.type || 'status',
         summary: String(payload.summary || 'Antigravity Desktop working...'),
         conversationId: payload.conversationId || entry.conversationId || null,
+        telemetry: payload.telemetry || null,
         raw: payload,
       });
     } catch {
@@ -207,6 +208,14 @@ function createDesktopRelayAdapter(wsHub, logger) {
       conversationId: payload.conversationId || entry.conversationId || null,
       exitCode: ok ? 0 : 1,
       durationMs,
+      ...(payload.runState ? { runState: payload.runState } : {}),
+      ...(payload.audit ? { audit: payload.audit } : {}),
+      ...(Array.isArray(payload.otherRunningConversations)
+        ? { otherRunningConversations: payload.otherRunningConversations }
+        : {}),
+      ...(payload.conversationDeleted ? { conversationDeleted: true } : {}),
+      ...(typeof payload.stopVerified === 'boolean' ? { stopVerified: payload.stopVerified } : {}),
+      ...(typeof payload.steeredCount === 'number' ? { steeredCount: payload.steeredCount } : {}),
       ...(payload.error ? { error: String(payload.error) } : {}),
     });
   });
@@ -337,6 +346,48 @@ function createDesktopRelayAdapter(wsHub, logger) {
       }
       return count;
     },
+    async steerTask(payload = {}) {
+      if (!wsHub.isDesktopRelayConnected()) {
+        return { ok: false, skipped: true, reason: 'desktop_relay_offline' };
+      }
+      const entry = payload.taskId ? activeTasks.get(payload.taskId) : null;
+      const res = await wsHub.steerDesktopTask(payload, 15000);
+      if (res.ok && entry) {
+        // Extend daemon-side timeout when a running task is steered mid-flight
+        clearTimeout(entry.timer);
+        if (res.conversationId) entry.conversationId = res.conversationId;
+        const extMs = Math.max(15000, Number(payload.timeoutMs) || 600000);
+        entry.timer = setTimeout(() => {
+          const cur = activeTasks.get(payload.taskId);
+          if (!cur) return;
+          activeTasks.delete(payload.taskId);
+          wsHub.abortDesktopTask(payload.taskId);
+          cur.resolve({
+            ok: false,
+            status: 'timeout',
+            output: '',
+            conversationId: cur.conversationId || null,
+            exitCode: 124,
+            durationMs: Date.now() - cur.startedAt,
+            error: `Desktop Sidecar Relay task timed out after ${extMs}ms`,
+          });
+        }, extMs);
+        if (typeof entry.timer.unref === 'function') entry.timer.unref();
+      }
+      return res;
+    },
+    async stopDesktop(payload = {}) {
+      if (!wsHub.isDesktopRelayConnected()) {
+        return { ok: false, skipped: true, reason: 'desktop_relay_offline' };
+      }
+      return wsHub.stopDesktopConversations(payload, 22000);
+    },
+    async inspectDesktop(payload = {}) {
+      if (!wsHub.isDesktopRelayConnected()) {
+        return { ok: false, skipped: true, reason: 'desktop_relay_offline' };
+      }
+      return wsHub.inspectDesktopConversations(payload, 10000);
+    },
   };
 }
 
@@ -402,6 +453,24 @@ function createHybridBridgeExecutor({ desktopAdapter, cliExecutor, wsHub, store 
       const a = desktopAdapter.abortAll();
       const b = typeof cliExecutor?.abortAll === 'function' ? Number(cliExecutor.abortAll()) || 0 : 0;
       return a + b;
+    },
+    steerTask(payload) {
+      if (getActiveBackend() === 'desktop' && typeof desktopAdapter.steerTask === 'function') {
+        return desktopAdapter.steerTask(payload);
+      }
+      return Promise.resolve({ ok: false, skipped: true, reason: 'not_desktop_backend' });
+    },
+    stopDesktop(payload) {
+      if (wsHub.isDesktopRelayConnected() && typeof desktopAdapter.stopDesktop === 'function') {
+        return desktopAdapter.stopDesktop(payload);
+      }
+      return Promise.resolve({ ok: false, skipped: true, reason: 'desktop_relay_offline' });
+    },
+    inspectDesktop(payload) {
+      if (wsHub.isDesktopRelayConnected() && typeof desktopAdapter.inspectDesktop === 'function') {
+        return desktopAdapter.inspectDesktop(payload);
+      }
+      return Promise.resolve({ ok: false, skipped: true, reason: 'desktop_relay_offline' });
     },
   };
 }
@@ -728,6 +797,18 @@ export async function createBridgeServer({
   async function performControlAbort({ enableKillSwitch = false, reason = 'Manual abort' } = {}) {
     stateMachine.markAborted({ enableKillSwitch: Boolean(enableKillSwitch), reason });
     const fwdResult = await forwardManager.abortActive(reason);
+    const activeRev = reverseManager ? reverseManager.getActiveTask() : null;
+    let desktopStop = null;
+    if (activeExecutor && typeof activeExecutor.stopDesktop === 'function' && wsHub.isDesktopRelayConnected()) {
+      desktopStop = await activeExecutor
+        .stopDesktop({
+          taskId: activeRev?.taskId || '',
+          conversationId: activeRev?.conversationId || '',
+          verifyTimeoutMs: 8000,
+          reason,
+        })
+        .catch(() => null);
+    }
     const revAbortedCount = reverseManager.abortAll();
     wsHub.broadcastConfigUpdate();
     logger.warn('control', 'Control abort executed', {
@@ -735,6 +816,7 @@ export async function createBridgeServer({
       reason,
       forwardAborted: fwdResult.aborted,
       reverseAbortedCount: revAbortedCount,
+      desktopAllStopped: desktopStop?.allStopped ?? null,
     });
     broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
     return {
@@ -743,6 +825,7 @@ export async function createBridgeServer({
       killSwitch: stateMachine.killSwitch,
       forwardAborted: fwdResult.aborted,
       reverseAbortedCount: revAbortedCount,
+      ...(desktopStop ? { desktopStop } : {}),
     };
   }
 
@@ -779,6 +862,7 @@ export async function createBridgeServer({
     initialConversations: persistedState.lastConversationBySideChat || {},
     onControlAbort: performControlAbort,
     onControlReset: performControlReset,
+    onStopForward: (reason) => forwardManager.abortActive(reason),
     getStatusSummary: async () => {
       await ensureAgyHealthNonBlocking(false);
       return buildStatusPayload();
@@ -828,6 +912,10 @@ export async function createBridgeServer({
         prompt: String(revActive.prompt || '').slice(0, 300),
         cwd: revActive.cwd || '',
         mode: revActive.mode || '',
+        conversationId: revActive.conversationId || null,
+        runState: revActive.runState || 'RUN_STATE_RUNNING',
+        telemetry: revActive.telemetry || null,
+        steeredCount: Array.isArray(revActive.steers) ? revActive.steers.length : 0,
         summary: last?.summary || '正在唤醒 Antigravity…',
         steps: log.slice(-12).map((item) => ({ ts: item.ts, summary: String(item.summary || '') })),
         startedAt: revActive.startedAt || null,
@@ -899,13 +987,18 @@ export async function createBridgeServer({
     if (wsHub.isConnected()) pushBridgeActivity();
   });
   wsHub.on('abort_bridge', (info) => {
-    performControlAbort({ enableKillSwitch: false, reason: info?.reason || 'Floating pill stop' }).catch(() => {});
+    if (reverseManager && stateMachine.lockState === 'REVERSE_BUSY') {
+      reverseManager
+        .stopActiveWithVerification({ reason: info?.reason || 'Floating pill stop', injectReply: true })
+        .catch(() => {});
+    } else {
+      performControlAbort({ enableKillSwitch: false, reason: info?.reason || 'Floating pill stop' }).catch(() => {});
+    }
   });
   wsHub.on('page_loaded', () => {
-    // Opening/refreshing Muse starts a fresh Antigravity conversation on the next command (no stale context!)
-    if (stateMachine.lockState === 'IDLE') {
-      reverseManager.clearConversations();
-    }
+    // STRICT STICKY CONVERSATION (v3.3.0): NEVER wipe bound Antigravity conversation on Muse page reload/switch!
+    // Users only start a new Antigravity conversation when they explicitly ask (`/agy new` or `newConversation: true`).
+    logger.info('reverse', 'Muse page reloaded; preserving bound Antigravity conversation slot');
   });
   logger.on('log', (entry) => broadcastSse(SSE_EVENTS.LOG, entry));
   forwardManager.on('update', (payload) => {
@@ -1184,6 +1277,13 @@ export async function createBridgeServer({
         }
 
         // Reverse (Goal 2)
+        if (method === 'GET' && pathname === '/api/v1/reverse/inspect') {
+          const limit = Number(urlObj.searchParams.get('limit')) || 6;
+          const sideChatName = urlObj.searchParams.get('sideChatName') || null;
+          const result = await reverseManager.inspectGroundTruth({ sideChatName, limit });
+          sendJson(res, 200, result);
+          return;
+        }
         if (method === 'POST' && pathname === '/api/v1/reverse/dispatch') {
           const body = await readJsonBody(req);
           const result = await reverseManager.dispatch(body);

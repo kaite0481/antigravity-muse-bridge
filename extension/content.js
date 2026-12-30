@@ -338,10 +338,48 @@
       return { ok: false, error: '写入 Muse 输入框失败，请重新校准输入框选择器。' };
     }
 
-    // Brief micro-delay so React swaps the mic icon into the Send button and enables it
-    await new Promise((r) => setTimeout(r, 120));
-    const refreshed = D.findComposerElements(document, localState.selectors);
-    const sendMethod = D.triggerSendAction(refreshed.input || input, refreshed.sendButton || sendButton);
+    // Poll briefly so React swaps the mic icon into the Send button and enables it
+    // (especially when Muse Desktop Electron window is minimized/hidden and timers/transitions throttle).
+    const readComposerLen = (el) => {
+      if (!el) return 0;
+      const tag = (el.tagName || '').toUpperCase();
+      return (tag === 'TEXTAREA' || tag === 'INPUT' ? String(el.value || '') : String(el.textContent || '')).trim().length;
+    };
+    const findDirectSendBtn = () => {
+      const candidates = Array.from(
+        document.querySelectorAll('button[aria-label="发送"], button[aria-label="Send"], button[aria-label="提交"]')
+      );
+      return (
+        candidates.find((b) => !b.disabled && b.getAttribute?.('aria-disabled') !== 'true') ||
+        null
+      );
+    };
+
+    let sendMethod = 'none';
+    let activeInput = input;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 150 : 200));
+      const refreshed = D.findComposerElements(document, localState.selectors);
+      activeInput = refreshed.input || input;
+      if (readComposerLen(activeInput) === 0) {
+        break;
+      }
+      const btn = refreshed.sendButton || findDirectSendBtn() || sendButton;
+      if (btn && !btn.disabled && btn.getAttribute?.('aria-disabled') !== 'true') {
+        btn.click();
+        sendMethod = attempt === 0 ? 'button_click' : 'button_click_retry';
+      } else if (attempt >= 4) {
+        sendMethod = D.triggerSendAction(activeInput, null);
+      }
+      await new Promise((r) => setTimeout(r, 140));
+      if (readComposerLen(activeInput) === 0) {
+        break;
+      }
+    }
+
+    if (readComposerLen(activeInput) > 0) {
+      sendMethod = D.triggerSendAction(activeInput, null);
+    }
 
     return { ok: true, messageHash, sendMethod };
   }
@@ -744,14 +782,20 @@
       });
 
       for (const trigger of triggers) {
-        // Always allow control commands (especially `/agy stop`) even if killSwitch is enabled
-        if (localState.killSwitch && trigger.controlAction !== 'stop' && trigger.controlAction !== 'status' && trigger.controlAction !== 'reset') {
+        // Always allow control commands (especially `/agy stop`, `status`, `inspect`, `reset`) even if killSwitch is enabled
+        if (
+          localState.killSwitch &&
+          trigger.controlAction !== 'stop' &&
+          trigger.controlAction !== 'status' &&
+          trigger.controlAction !== 'inspect' &&
+          trigger.controlAction !== 'reset'
+        ) {
           continue;
         }
         dispatchReverseTrigger(trigger, items);
       }
     } else {
-      // Even during an active forward loop, allow emergency `/agy stop` typed by the user!
+      // Even during an active forward loop, allow emergency `/agy stop`, `status`, or `inspect` typed by the user!
       const triggers = P.detectReverseTriggers(items, {
         echoGuard,
         config: {
@@ -763,7 +807,7 @@
         isBusy: Boolean(busyState.busy)
       });
       for (const trigger of triggers) {
-        if (trigger.controlAction === 'stop' || trigger.controlAction === 'status') {
+        if (trigger.controlAction === 'stop' || trigger.controlAction === 'status' || trigger.controlAction === 'inspect') {
           dispatchReverseTrigger(trigger, items);
         }
       }

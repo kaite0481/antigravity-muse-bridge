@@ -50,6 +50,9 @@ export const WS_TYPES = Object.freeze({
   RELAY_TASK_COMPLETE: 'relay.task_complete',
   DAEMON_DESKTOP_DISPATCH: 'daemon.desktop_dispatch',
   DAEMON_DESKTOP_ABORT: 'daemon.desktop_abort',
+  DAEMON_DESKTOP_STEER: 'daemon.desktop_steer',
+  DAEMON_DESKTOP_STOP: 'daemon.desktop_stop',
+  DAEMON_DESKTOP_INSPECT: 'daemon.desktop_inspect',
 });
 
 export const DAEMON_CMDS = Object.freeze({
@@ -251,21 +254,55 @@ export function parseSlashCommand(rawText, slashPrefix = '/agy') {
 
   const firstSpace = rest.search(/\s/);
   const firstToken = (firstSpace === -1 ? rest : rest.slice(0, firstSpace)).toLowerCase();
+  const afterFirst = firstSpace === -1 ? '' : rest.slice(firstSpace).trim();
 
-  if (firstToken === 'status' || firstToken === 'stop' || firstToken === 'reset' || firstToken === 'help') {
+  if (
+    !afterFirst &&
+    (firstToken === 'status' ||
+      firstToken === 'stop' ||
+      firstToken === 'reset' ||
+      firstToken === 'help' ||
+      firstToken === 'inspect')
+  ) {
     return {
       matched: true,
       command: firstToken,
-      prompt: firstSpace === -1 ? '' : rest.slice(firstSpace).trim(),
+      prompt: '',
       newConversation: false,
     };
   }
-  if (firstToken === 'abort' || firstToken === 'cancel') {
+  if (!afterFirst && (firstToken === 'monitor' || firstToken === 'trace' || firstToken === 'audit')) {
+    return {
+      matched: true,
+      command: 'inspect',
+      prompt: '',
+      newConversation: false,
+    };
+  }
+  if (!afterFirst && (firstToken === 'abort' || firstToken === 'cancel')) {
     return {
       matched: true,
       command: 'stop',
-      prompt: firstSpace === -1 ? '' : rest.slice(firstSpace).trim(),
+      prompt: '',
       newConversation: false,
+    };
+  }
+  if (firstToken === 'cwd') {
+    const cleanTarget = afterFirst.replace(/^["']|["']$/g, '').trim();
+    return {
+      matched: true,
+      command: 'cwd',
+      cwd: cleanTarget || undefined,
+      prompt: '',
+      newConversation: false,
+    };
+  }
+  if (firstToken === 'new' && !afterFirst) {
+    return {
+      matched: true,
+      command: 'new',
+      prompt: '',
+      newConversation: true,
     };
   }
 
@@ -300,10 +337,32 @@ export function parseSlashCommand(rawText, slashPrefix = '/agy') {
     break;
   }
 
+  const finalPrompt = cursor.trim();
+  if (!finalPrompt && cwd && !newConversation && !mode && !model) {
+    return {
+      matched: true,
+      command: 'cwd',
+      cwd,
+      prompt: '',
+      newConversation: false,
+    };
+  }
+  if (!finalPrompt && newConversation) {
+    return {
+      matched: true,
+      command: 'new',
+      cwd,
+      mode,
+      model,
+      prompt: '',
+      newConversation: true,
+    };
+  }
+
   return {
     matched: true,
     command: 'run',
-    prompt: cursor.trim(),
+    prompt: finalPrompt,
     cwd,
     mode,
     model,

@@ -343,29 +343,29 @@
                       📋 一键复制
                     </button>
                   </div>
-                  <pre id="tpl-slash-cheatsheet" class="code-template">/agy &lt;你的任务描述&gt;                          # 在默认工作目录执行本机 Antigravity 任务（支持 /agy计算1+1 免空格）
-/agy cwd="C:\Users\&lt;YourUser&gt;\Downloads\my-app" &lt;任务&gt;  # 指定允许的工作区目录
-/agy mode=plan &lt;任务&gt;                       # 只读分析/出方案，不修改文件
-/agy mode=accept-edits &lt;任务&gt;               # 允许读写代码文件
-/agy mode=auto &lt;任务&gt;                       # 允许自动编辑并运行终端命令/测试
-/agy new &lt;任务&gt;                             # 开启全新会话上下文，不延续上轮对话
-/agy new mode=auto &lt;任务&gt;                   # 组合参数：新对话 + auto 模式
-/agy status                                 # 查询电脑端守护进程与任务队列状态
-/agy stop                                   # 立即中断当前任务（也支持 /agy abort）
-/agy reset                                  # 复位锁状态并解除中断标志
+                  <pre id="tpl-slash-cheatsheet" class="code-template">/agy &lt;你的任务描述&gt;                          # 在当前锁定对话执行（运行中发新消息会自动实时插话纠偏，不开新对话！）
+/agy cwd                                    # 查看当前工作目录及全部可选白名单目录
+/agy cwd 反重力                              # 切换当前对话的工作目录（支持文件夹短名或完整路径，不开新对话）
+/agy cwd="C:\Users\&lt;YourUser&gt;\Downloads" &lt;任务&gt;  # 指定目录并继续当前对话执行
+/agy inspect                                # 实时透视反重力所有对话真实 RUN_STATE 与 transcript.jsonl 工具轨迹
+/agy status                                 # 查询守护进程、绑定对话、可选目录与桌面端真实运行态
+/agy stop                                   # 向正在运行的对话注入紧急停止插话并核验是否真的变为 RUN_STATE_IDLE
+/agy new                                    # 明确开启全新 Antigravity 对话（不传此指令默认永久锁定同一对话）
+/agy new &lt;任务&gt;                             # 开启全新对话并立即执行任务
+/agy reset                                  # 复位锁/急停开关（不会清空当前绑定对话！）
 /agy help                                   # 查看可用指令说明</pre>
                 </div>
 
                 <div class="template-block">
                   <div class="template-header">
-                    <strong>2. 发给 Muse 的 `agy-cmd` 协议提示词（自然语言指挥电脑）</strong>
+                    <strong>2. 发给 Muse 的 `agy-cmd` 协议提示词（v3.3.0 智能单会话 + 真实监控）</strong>
                     <button type="button" class="btn btn-sm btn-secondary copy-template-btn" data-target="tpl-silvia-prompt">
                       📋 一键复制
                     </button>
                   </div>
-                  <pre id="tpl-silvia-prompt" class="code-template">【系统协作协议：本机 Antigravity 远程代理】
+                  <pre id="tpl-silvia-prompt" class="code-template">【系统协作协议：本机 Antigravity 远程代理（v3.3.0）】
 你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 `AGY-Bridge` 旁聊生效）。
-当我在手机上用自然语言让你“检查电脑项目 / 改代码 / 跑测试 / 看文件”时，请不要自己编造本机文件结果，而是直接输出一个标准 `agy-cmd` JSON 代码块来唤醒本机 Antigravity 执行：
+当我在手机或电脑上用自然语言让你指挥本机 Antigravity 时，请输出标准 `agy-cmd` JSON 代码块：
 
 ```agy-cmd
 {
@@ -375,11 +375,19 @@
 }
 ```
 
-可用 `action` 值：`"run"`（执行任务，支持可选 `"newConversation": true`、`"model"`、`"cwd"`）、`"status"`、`"stop"`、`"reset"`。
-规则：
-1. 每次只输出一个封闭的 ```agy-cmd``` 代码块，并等待系统自动回传 `[AGY-STATUS]` 与 `[AGY-RESULT]` 后再向我汇报结果。
-2. 如果我发的消息本身以 `/agy` 开头，说明本地桥接已直接接管，你无需再重复输出 `agy-cmd`。
-3. 严禁把 `[AGY-TASK`、`[AGY-STATUS`、`[AGY-RESULT`、`[AGY-ERR` 开头的消息再次转成 `agy-cmd`，避免死循环。</pre>
+可用 `action` 值：
+- `"run"`：在当前锁定的同一个对话中执行；**若反重力正在运行中，桥接会自动把你的新消息实时插话注入该运行中的对话（Mid-run Steer），反重力会立即看到并调整，绝不开新对话！** 可选 `"cwd"`（支持文件夹短名如 `"反重力"`/`"Downloads"` 或完整路径）、`"model"`；仅当用户明确说“新开对话”时才传 `"newConversation": true`。
+- `"inspect"`：实时透视反重力桌面端所有 `[Muse]` 对话的**真实 `RUN_STATE`** 与 `transcript.jsonl` 底层真实工具调用/命令/退出码/改过的文件（不听反重力一面之词！）。
+- `"cwd"`：查看或切换当前工作目录（如 `{"action":"cwd","cwd":"反重力"}`，不新开对话）。
+- `"stop"`：向运行中的反重力对话注入高优先级紧急停止插话，并轮询 `GetConversation` 核验真实状态（不清空原对话，也无需随后发 `reset`）。
+- `"new"`：仅当用户明确要求“另外开一个新对话”时才调用。
+- `"status"` / `"reset"`：查状态 / 解除急停锁（均保留当前绑定对话）。
+
+重要规则：
+1. **严禁为了补充限制/纠偏（如“不要删文件/只是检测”）而发 `stop` + `reset`！** 直接发 `{"action":"run","prompt":"..."}` 即可实时插话到同一个正在运行的对话里。
+2. **严禁谎报已停止！** 调用 `stop` 后必须以系统返回的 `[AGY-STATUS]` 实测 `RUN_STATE` 为准：只有明确提示 `RUN_STATE_IDLE` 才说已停；若提示 `仍在运行中`，必须如实告知用户并建议核查。
+3. **核对真实执行审计！** 每次 `[AGY-RESULT]` 末尾都附带 `[真实执行审计 · transcript.jsonl]`，汇报结果时请交叉核对实际执行过的命令与文件变动，若发现与文字不符或仍有后台对话在跑，立刻如实提醒我。
+4. 每次只输出一个封闭的 ```agy-cmd``` 代码块；若我的消息以 `/agy` 开头或系统回传 `[AGY-STATUS]` 实时进度同步，请勿重复输出 `agy-cmd`。</pre>
                 </div>
               </div>
             </article>

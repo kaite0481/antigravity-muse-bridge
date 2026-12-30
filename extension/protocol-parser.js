@@ -10,7 +10,10 @@
 
   const DEFAULT_DONE_SENTINEL = '[AGY-DONE]';
   const DEFAULT_SLASH_PREFIX = '/agy';
-  const CONTROL_ACTIONS = new Set(['status', 'stop', 'reset', 'help']);
+  const CONTROL_ACTIONS = new Set([
+    'status', 'inspect', 'monitor', 'trace', 'audit',
+    'stop', 'abort', 'cancel', 'reset', 'help', 'cwd', 'new'
+  ]);
   const VALID_MODES = new Set(['plan', 'accept-edits', 'auto']);
 
   function normalizeText(text) {
@@ -294,14 +297,29 @@
     if (firstLower === 'status' && !remainderAfterFirst) {
       return { kind: 'control', controlAction: 'status', raw: norm };
     }
+    if ((firstLower === 'inspect' || firstLower === 'monitor' || firstLower === 'trace' || firstLower === 'audit') && !remainderAfterFirst) {
+      return { kind: 'control', controlAction: 'inspect', raw: norm };
+    }
     if ((firstLower === 'stop' || firstLower === 'abort' || firstLower === 'cancel') && !remainderAfterFirst) {
       return { kind: 'control', controlAction: 'stop', raw: norm };
+    }
+    if (firstLower === 'stop' || firstLower === 'abort' || firstLower === 'cancel') {
+      return { kind: 'control', controlAction: 'stop', prompt: remainderAfterFirst, raw: norm };
     }
     if (firstLower === 'reset' && !remainderAfterFirst) {
       return { kind: 'control', controlAction: 'reset', raw: norm };
     }
     if (firstLower === 'help' && !remainderAfterFirst) {
       return { kind: 'control', controlAction: 'help', raw: norm };
+    }
+    if (firstLower === 'cwd') {
+      const cleanCwd = remainderAfterFirst.replace(/^["']|["']$/g, '').trim();
+      const out = { kind: 'control', controlAction: 'cwd', raw: norm };
+      if (cleanCwd) out.cwd = cleanCwd;
+      return out;
+    }
+    if (firstLower === 'new' && !remainderAfterFirst) {
+      return { kind: 'control', controlAction: 'new', newConversation: true, raw: norm };
     }
 
     let newConversation = false;
@@ -329,6 +347,14 @@
 
     const prompt = rest.trim();
     if (!prompt) {
+      if (cwd && !newConversation && !mode && !model) {
+        return { kind: 'control', controlAction: 'cwd', cwd, raw: norm };
+      }
+      if (newConversation) {
+        const out = { kind: 'control', controlAction: 'new', newConversation: true, raw: norm };
+        if (cwd) out.cwd = cwd;
+        return out;
+      }
       return { kind: 'control', controlAction: 'help', raw: norm };
     }
 
@@ -387,16 +413,28 @@
 
       const rawAction = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'run';
       if (CONTROL_ACTIONS.has(rawAction)) {
-        results.push({
+        const normalizedAction =
+          rawAction === 'abort' || rawAction === 'cancel'
+            ? 'stop'
+            : rawAction === 'monitor' || rawAction === 'trace' || rawAction === 'audit'
+              ? 'inspect'
+              : rawAction;
+        const ctrl = {
           kind: 'control',
           id: typeof parsed.id === 'string' ? parsed.id.trim() : undefined,
-          action: rawAction,
-          controlAction: rawAction
-        });
+          action: normalizedAction,
+          controlAction: normalizedAction
+        };
+        if (typeof parsed.cwd === 'string' && parsed.cwd.trim()) ctrl.cwd = parsed.cwd.trim();
+        if (typeof parsed.prompt === 'string' && parsed.prompt.trim() && !hasBridgePrefix(parsed.prompt)) {
+          ctrl.prompt = parsed.prompt.trim();
+        }
+        if (normalizedAction === 'new') ctrl.newConversation = true;
+        results.push(ctrl);
         continue;
       }
 
-      if (rawAction !== 'run' && rawAction !== 'exec' && rawAction !== 'task') {
+      if (rawAction !== 'run' && rawAction !== 'exec' && rawAction !== 'task' && rawAction !== 'steer' && rawAction !== 'followup') {
         continue;
       }
 

@@ -32,8 +32,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     slashPrefix: '/agy',
     maxConcurrent: 1,
     timeoutMs: 600000,
-    statusUpdateIntervalMs: 25000,
+    statusUpdateIntervalMs: 30000,
     silentStatusPush: true,
+    liveTelemetryPush: true,
     maxReplyChunkChars: 3200,
     agyPath: path.join(os.homedir(), '.gemini', 'bin', 'agy.exe'),
     executorBackend: 'auto',
@@ -235,6 +236,8 @@ export function normalizeConfig(raw) {
   merged.reverse.maxConcurrent = Math.max(1, Number(merged.reverse.maxConcurrent) || 1);
   merged.reverse.timeoutMs = Math.max(1000, Number(merged.reverse.timeoutMs) || DEFAULT_CONFIG.reverse.timeoutMs);
   merged.reverse.statusUpdateIntervalMs = Math.max(500, Number(merged.reverse.statusUpdateIntervalMs) || DEFAULT_CONFIG.reverse.statusUpdateIntervalMs);
+  merged.reverse.silentStatusPush = merged.reverse.silentStatusPush !== false;
+  merged.reverse.liveTelemetryPush = merged.reverse.liveTelemetryPush !== false;
   merged.reverse.maxReplyChunkChars = Math.max(200, Number(merged.reverse.maxReplyChunkChars) || DEFAULT_CONFIG.reverse.maxReplyChunkChars);
   merged.reverse.executorBackend = ['auto', 'desktop', 'agy-cli'].includes(merged.reverse.executorBackend)
     ? merged.reverse.executorBackend
@@ -365,6 +368,53 @@ export function validateWorkspacePath(targetCwd, allowedWorkspaces = []) {
   return {
     ok: false,
     error: `Workspace path "${resolvedTarget}" is outside allowedWorkspaces (${roots.join(', ')}).`,
+  };
+}
+
+/**
+ * Resolves a workspace path or short folder alias (e.g. "反重力", "Downloads")
+ * strictly inside `allowedWorkspaces`. Never permits path traversal or paths outside whitelist.
+ */
+export function resolveAllowedWorkspace(targetInput, allowedWorkspaces = []) {
+  const raw = String(targetInput ?? '').trim();
+  if (!raw) {
+    return { ok: false, error: 'Workspace path (cwd) is empty.' };
+  }
+  const direct = validateWorkspacePath(raw, allowedWorkspaces);
+  if (direct.ok) {
+    return { ...direct, matchedByAlias: false };
+  }
+
+  // Allow matching short folder basename (without path separators or drive letters)
+  const roots = Array.isArray(allowedWorkspaces)
+    ? allowedWorkspaces.map((r) => String(r ?? '').trim()).filter(Boolean)
+    : [];
+  const isSimpleAlias = !raw.includes('..') && !raw.includes('/') && !raw.includes('\\') && !raw.includes(':');
+  if (isSimpleAlias && roots.length > 0) {
+    const targetLower = raw.toLowerCase();
+    for (const root of roots) {
+      const resolvedRoot = path.resolve(root);
+      const base = path.basename(resolvedRoot).toLowerCase();
+      if (base && base === targetLower) {
+        return {
+          ok: true,
+          resolvedPath: resolvedRoot,
+          matchedRoot: resolvedRoot,
+          matchedByAlias: true,
+        };
+      }
+    }
+  }
+
+  const labeled = roots
+    .map((r) => {
+      const rp = path.resolve(r);
+      return `${path.basename(rp) || rp} (${rp})`;
+    })
+    .join(' | ');
+  return {
+    ok: false,
+    error: `${direct.error}${labeled ? ` 可选白名单目录: ${labeled}` : ''}`,
   };
 }
 

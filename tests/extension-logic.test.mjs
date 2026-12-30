@@ -1065,7 +1065,7 @@ test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore i
   assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '3.2.0');
+  assert.equal(manifest.version, '3.3.0');
   assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
   assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
 });
@@ -1266,6 +1266,70 @@ test('clean-chat.js computeCapsuleDockLayout snaps, clamps, flips upward near bo
   assert.ok(!noComments.includes('hasFocus'), 'clean-chat.js must never call document.hasFocus()');
   assert.ok(!/window\.chrome\s*=/.test(noComments), 'clean-chat.js must never mutate window.chrome');
   assert.ok(/prefers-reduced-motion:\s*reduce/.test(noComments), 'Must respect prefers-reduced-motion');
+});
+
+test('v3.3.0 protocol-parser & clean-chat support inspect, cwd, new, and steer actions without hijacking normal English prompts', () => {
+  assert.deepEqual(P.parseSlashCommand('/agy inspect'), {
+    kind: 'control',
+    controlAction: 'inspect',
+    raw: '/agy inspect',
+  });
+  // Trailing words after `inspect` MUST parse as normal run prompt, NOT control!
+  const normalInspect = P.parseSlashCommand('/agy inspect workspace files');
+  assert.equal(normalInspect.kind, 'slash');
+  assert.equal(normalInspect.prompt, 'inspect workspace files');
+
+  assert.deepEqual(P.parseSlashCommand('/agy cwd'), {
+    kind: 'control',
+    controlAction: 'cwd',
+    raw: '/agy cwd',
+  });
+  assert.deepEqual(P.parseSlashCommand('/agy cwd 反重力'), {
+    kind: 'control',
+    controlAction: 'cwd',
+    cwd: '反重力',
+    raw: '/agy cwd 反重力',
+  });
+  assert.deepEqual(P.parseSlashCommand('/agy new'), {
+    kind: 'control',
+    controlAction: 'new',
+    newConversation: true,
+    raw: '/agy new',
+  });
+
+  const blocks = P.extractAgyCmdBlocks(
+    '```agy-cmd\n{"action":"inspect"}\n```\n' +
+      '```agy-cmd\n{"action":"cwd","cwd":"反重力"}\n```\n' +
+      '```agy-cmd\n{"action":"steer","prompt":"不要删文件"}\n```',
+  );
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].controlAction, 'inspect');
+  assert.equal(blocks[1].controlAction, 'cwd');
+  assert.equal(blocks[1].cwd, '反重力');
+  assert.equal(blocks[2].action, 'run');
+  assert.equal(blocks[2].prompt, '不要删文件');
+
+  // clean-chat.js hides inspect/cwd/new/steer agy-cmd blocks in Pure Chat mode
+  const cleanSrc = fs.readFileSync(path.join(EXT_DIR, 'clean-chat.js'), 'utf8');
+  assert.match(cleanSrc, /inspect\|monitor\|trace\|audit/);
+  assert.match(cleanSrc, /cwd\|new/);
+
+  // Muse Desktop composer regression: hidden stop button (parent aria-hidden=true) must NOT trigger busy,
+  // and mic button with type=submit must NEVER be chosen over the real Send button!
+  const composerDoc = makeEl('div', {}, [
+    makeEl('textarea', { attrs: { placeholder: 'Message in AGY-Bridge', 'aria-label': 'Message in AGY-Bridge' }, rect: { left: 400, top: 500, width: 500, height: 60 } }),
+    makeEl('div', {}, [
+      makeEl('button', { attrs: { type: 'submit', 'aria-label': '语音输入一条消息' }, rect: { left: 910, top: 520, width: 28, height: 28 } }),
+      makeEl('button', { attrs: { type: 'submit', 'aria-label': '发送' }, rect: { left: 940, top: 520, width: 28, height: 28 } }),
+      makeEl('div', { attrs: { 'aria-hidden': 'true' } }, [
+        makeEl('button', { attrs: { type: 'submit', 'aria-label': '停止', 'data-testid': 'hatch-composer-stop-button' }, rect: { left: 940, top: 520, width: 28, height: 28 } }),
+      ]),
+    ]),
+  ]);
+  const comp = D.findComposerElements(composerDoc, {});
+  assert.equal(comp.sendButton?.attributes?.['aria-label'], '发送');
+  assert.equal(comp.stopButton, null, 'Stop button inside aria-hidden=true wrapper must NOT be detected');
+  assert.equal(D.detectBusyState(composerDoc, {}).busy, false);
 });
 
 

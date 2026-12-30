@@ -180,22 +180,214 @@ function findFullLineContent(fullLines, targetStepIndex, fallbackLineIdx) {
   return null;
 }
 
+const SECRET_PATTERNS = [
+  /Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /(x-antigravity-csrf-token|authorization|token|password|secret|apikey|api_key)\s*[:=]\s*['"]?[^\s'",;}{)]{4,}/gi,
+  /gh[pousr]_[A-Za-z0-9_]{12,}/g,
+  /sk-[A-Za-z0-9_-]{16,}/g,
+];
+
+function redactAuditText(input, maxLen = 140) {
+  let str = String(input ?? '').replace(/\s+/g, ' ').trim();
+  if (!str) return '';
+  for (const re of SECRET_PATTERNS) {
+    str = str.replace(re, '[REDACTED]');
+  }
+  if (str.length > maxLen) {
+    return `${str.slice(0, maxLen - 1)}…`;
+  }
+  return str;
+}
+
+function unwrapArgValue(val) {
+  if (val === undefined || val === null) return '';
+  if (typeof val !== 'string') {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+  const trimmed = val.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed;
+      return parsed;
+    } catch {
+      return trimmed;
+    }
+  }
+  // Handle Antigravity truncated JSON-quoted strings (e.g. "\"$pyScript = ...\n...")
+  if (trimmed.startsWith('"') && !trimmed.endsWith('"')) {
+    return trimmed
+      .slice(1)
+      .replace(/\\n/g, ' ')
+      .replace(/\\r/g, '')
+      .replace(/\\t/g, ' ')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  }
+  return trimmed;
+}
+
+function shortenPath(rawPath) {
+  const s = String(rawPath || '').trim();
+  if (!s) return '';
+  const parts = s.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return s;
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
+
+const SHELL_TOOL_NAMES = new Set([
+  'run_command',
+  'run_in_terminal',
+  'execute_command',
+  'bash',
+  'shell',
+  'mcp_agy-fast_fast_run_checks',
+]);
+
+const WRITE_TOOL_NAMES = new Set([
+  'edit_file',
+  'write_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'write_to_file',
+  'mcp_agy-fast_fast_apply_edits',
+]);
+
+const READ_TOOL_NAMES = new Set([
+  'read_file',
+  'view_file',
+  'view_file_outline',
+  'view_code_item',
+  'mcp_agy-fast_fast_read_slices',
+  'mcp_agy-fast_fast_quick_outline',
+]);
+
+const NOISE_TOOL_NAMES = new Set(['update_focus', 'update_steps']);
+
+function summarizeToolCall(tc, stepIndex, createdAt) {
+  const name = String(tc?.name || 'tool').trim();
+  const args = tc && typeof tc.args === 'object' && tc.args ? tc.args : {};
+  let category = 'other';
+  let target = '';
+  let command = '';
+  const touchedPaths = [];
+
+  if (SHELL_TOOL_NAMES.has(name)) {
+    category = 'command';
+    const cmdLine = unwrapArgValue(args.CommandLine ?? args.command ?? args.cmd);
+    const summary = unwrapArgValue(args.toolSummary ?? args.summary);
+    if (name === 'mcp_agy-fast_fast_run_checks') {
+      const cmds = unwrapArgValue(args.commands);
+      const list = Array.isArray(cmds)
+        ? cmds.map((c) => c?.name || c?.command).filter(Boolean).join('; ')
+        : String(cmds || summary || 'checks');
+      command = redactAuditText(list, 120);
+      target = command;
+    } else {
+      command = redactAuditText(typeof cmdLine === 'string' ? cmdLine : JSON.stringify(cmdLine || ''), 120);
+      target = summary && typeof summary === 'string'
+        ? `${redactAuditText(summary, 50)}: ${redactAuditText(command, 90)}`
+        : command;
+    }
+  } else if (WRITE_TOOL_NAMES.has(name)) {
+    category = 'write';
+    const singlePath = unwrapArgValue(args.Path ?? args.path ?? args.TargetFile);
+    if (typeof singlePath === 'string' && singlePath.trim()) {
+      const sp = shortenPath(singlePath);
+      touchedPaths.push(sp);
+      target = sp;
+    } else if (name === 'mcp_agy-fast_fast_apply_edits') {
+      const edits = unwrapArgValue(args.edits);
+      if (Array.isArray(edits)) {
+        for (const e of edits) {
+          if (e?.path) touchedPaths.push(shortenPath(e.path));
+        }
+      }
+      target = touchedPaths.slice(0, 4).join(', ') || redactAuditText(unwrapArgValue(args.toolSummary), 80);
+    }
+  } else if (READ_TOOL_NAMES.has(name)) {
+    category = 'read';
+    const p = unwrapArgValue(args.Path ?? args.path ?? args.AbsolutePath);
+    if (typeof p === 'string' && p.trim()) {
+      target = shortenPath(p);
+    } else {
+      const paths = unwrapArgValue(args.paths);
+      if (Array.isArray(paths)) {
+        target = paths.slice(0, 3).map((x) => shortenPath(x)).join(', ');
+      } else {
+        target = redactAuditText(unwrapArgValue(args.toolSummary), 80);
+      }
+    }
+  } else if (name === 'mcp_agy-fast_fast_batch_search' || name.includes('search')) {
+    category = 'search';
+    const q = unwrapArgValue(args.query ?? args.Query ?? args.toolSummary);
+    target = redactAuditText(typeof q === 'string' ? q : JSON.stringify(q || ''), 80);
+  } else if (NOISE_TOOL_NAMES.has(name)) {
+    category = 'meta';
+    target = redactAuditText(unwrapArgValue(args.focus), 60);
+  } else {
+    const summary = unwrapArgValue(args.toolSummary ?? args.Prompt ?? args.Role ?? args.Path ?? args.url);
+    target = redactAuditText(typeof summary === 'string' ? summary : '', 80);
+  }
+
+  return {
+    stepIndex,
+    ts: createdAt || null,
+    name,
+    category,
+    target,
+    command,
+    touchedPaths,
+    exitCode: null,
+    status: 'CALLED',
+  };
+}
+
+function extractUserInputPreview(content) {
+  const raw = String(content || '').trim();
+  if (!raw) return '';
+  const m = raw.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  const inner = (m ? m[1] : raw).replace(/\s+/g, ' ').trim();
+  return redactAuditText(inner, 120);
+}
+
 /**
  * Parse Antigravity Desktop `transcript.jsonl` lines (and optional `transcript_full.jsonl`
- * lines when `truncated_fields` includes `"content"`) to extract live tool progress and
- * the final assistant response after `afterStepIndex`.
+ * lines when `truncated_fields` includes `"content"`) to extract live tool progress,
+ * ground-truth execution audit, and the final assistant response after `afterStepIndex`.
  *
  * @param {string[]} jsonlLines
  * @param {string[] | null} [fullLines]
- * @param {{ afterStepIndex?: number }} [opts]
+ * @param {{ afterStepIndex?: number, auditAfterStepIndex?: number }} [opts]
  */
-export function parseTranscriptReply(jsonlLines, fullLines = null, { afterStepIndex = -1 } = {}) {
+export function parseTranscriptReply(
+  jsonlLines,
+  fullLines = null,
+  { afterStepIndex = -1, auditAfterStepIndex = undefined } = {},
+) {
   const lines = Array.isArray(jsonlLines) ? jsonlLines : [];
+  const auditFloor = typeof auditAfterStepIndex === 'number' ? auditAfterStepIndex : afterStepIndex;
+
   const toolSteps = [];
-  let lastStepIndex = afterStepIndex;
+  const allActions = [];
+  const pendingResultQueue = [];
+  const filesTouchedSet = new Set();
+  let filesReadCount = 0;
+  let lastStepIndex = Math.max(afterStepIndex, auditFloor);
   let lastProgressSummary = '';
   let finalReplyEntry = null;
   let finalReplyLineIdx = -1;
+  let lastUserInput = '';
+  let lastActivityAt = null;
+  let lastThinkingPreview = '';
 
   for (let i = 0; i < lines.length; i += 1) {
     const entry = safeParseJsonLine(lines[i]);
@@ -204,21 +396,67 @@ export function parseTranscriptReply(jsonlLines, fullLines = null, { afterStepIn
     if (stepIdx > lastStepIndex) {
       lastStepIndex = stepIdx;
     }
-    if (stepIdx <= afterStepIndex) {
+    if (entry.created_at) {
+      lastActivityAt = entry.created_at;
+    }
+    if (entry.type === 'USER_INPUT' && typeof entry.content === 'string') {
+      const preview = extractUserInputPreview(entry.content);
+      if (preview) lastUserInput = preview;
+    }
+
+    const inAuditWindow = stepIdx > auditFloor;
+    const inReplyWindow = stepIdx > afterStepIndex;
+
+    if (inAuditWindow && entry.source === 'MODEL' && entry.type === 'GENERIC') {
+      // Correlate tool output back to the earliest pending non-meta/any tool call
+      const pending = pendingResultQueue.shift();
+      if (pending) {
+        if (typeof entry.exit_code === 'number') {
+          pending.exitCode = entry.exit_code;
+        }
+        pending.status = entry.status || 'DONE';
+      }
       continue;
     }
 
     if (entry.source === 'MODEL' && entry.type === 'PLANNER_RESPONSE') {
+      if (inAuditWindow && typeof entry.thinking === 'string' && entry.thinking.trim()) {
+        lastThinkingPreview = redactAuditText(entry.thinking, 120);
+      }
       const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
       if (toolCalls.length > 0) {
-        const names = toolCalls.map((tc) => tc?.name || 'tool').filter(Boolean);
-        toolSteps.push({
-          stepIndex: stepIdx,
-          tools: names,
-          status: entry.status || 'DONE',
-        });
-        lastProgressSummary = `调用工具: ${names.join(', ')}`;
+        if (inAuditWindow) {
+          const names = toolCalls.map((tc) => tc?.name || 'tool').filter(Boolean);
+          const summarized = toolCalls.map((tc) => summarizeToolCall(tc, stepIdx, entry.created_at));
+          const significant = summarized.filter((a) => a.category !== 'meta');
+
+          for (const act of summarized) {
+            pendingResultQueue.push(act);
+            if (act.category !== 'meta') {
+              allActions.push(act);
+              if (act.category === 'read') filesReadCount += 1;
+              for (const fp of act.touchedPaths) {
+                if (fp) filesTouchedSet.add(fp);
+              }
+            }
+          }
+
+          toolSteps.push({
+            stepIndex: stepIdx,
+            tools: names,
+            status: entry.status || 'DONE',
+            details: significant.map((a) => (a.target ? `${a.name}(${a.target})` : a.name)),
+          });
+
+          const lastSig = significant[significant.length - 1] || summarized[summarized.length - 1];
+          if (lastSig && lastSig.category !== 'meta' && lastSig.target) {
+            lastProgressSummary = `${lastSig.name}: ${lastSig.target}`;
+          } else {
+            lastProgressSummary = `调用工具: ${names.join(', ')}`;
+          }
+        }
       } else if (
+        inReplyWindow &&
         entry.status === 'DONE' &&
         typeof entry.content === 'string' &&
         entry.content.trim().length > 0
@@ -252,6 +490,43 @@ export function parseTranscriptReply(jsonlLines, fullLines = null, { afterStepIn
     }
   }
 
+  const commandsRun = allActions
+    .filter((a) => a.category === 'command')
+    .map((a) => ({
+      stepIndex: a.stepIndex,
+      tool: a.name,
+      command: a.command || a.target,
+      exitCode: a.exitCode,
+      status: a.status,
+      ts: a.ts,
+    }));
+
+  const recentActions = allActions.slice(-12).map((a) => ({
+    stepIndex: a.stepIndex,
+    name: a.name,
+    category: a.category,
+    target: a.target,
+    exitCode: a.exitCode,
+    status: a.status,
+    ts: a.ts,
+  }));
+
+  const audit = {
+    totalToolCalls: allActions.length,
+    commandsRun: commandsRun.slice(-12),
+    totalCommandsRun: commandsRun.length,
+    filesTouched: Array.from(filesTouchedSet).slice(0, 20),
+    filesReadCount,
+    recentActions,
+    lastUserInput,
+    lastActivityAt,
+    lastThinkingPreview,
+    lastActionSummary:
+      recentActions.length > 0
+        ? formatSingleAction(recentActions[recentActions.length - 1])
+        : lastProgressSummary || '',
+  };
+
   return {
     replyText: replyText.trim(),
     replyStepIndex,
@@ -259,7 +534,81 @@ export function parseTranscriptReply(jsonlLines, fullLines = null, { afterStepIn
     toolSteps,
     lastStepIndex,
     lastProgressSummary,
+    audit,
   };
+}
+
+export function formatSingleAction(act) {
+  if (!act) return '';
+  const exitPart = typeof act.exitCode === 'number' ? ` [exit=${act.exitCode}]` : '';
+  const targetPart = act.target ? `(${act.target})` : '';
+  return `${act.name}${targetPart}${exitPart}`;
+}
+
+export function formatGroundTruthAudit(
+  audit,
+  {
+    conversationId = null,
+    runState = 'RUN_STATE_IDLE',
+    durationMs = 0,
+    cwd = '',
+    otherRunningConversations = [],
+  } = {},
+) {
+  const shortId = conversationId ? String(conversationId).slice(0, 8) : '-';
+  const secs = durationMs > 0 ? `${Math.round(durationMs / 1000)}s` : '-';
+  const a = audit || {};
+  const lines = [];
+
+  lines.push(
+    `---`,
+    `[真实执行审计 · transcript.jsonl 底层核验]`,
+    `- 会话: ${shortId} | 桌面真实状态: ${runState} | 耗时: ${secs}${cwd ? ` | 工作目录: ${cwd}` : ''}`,
+    `- 工具调用: 共 ${a.totalToolCalls || 0} 次（命令 ${a.totalCommandsRun || 0} 次 · 读取 ${a.filesReadCount || 0} 次 · 写入/修改 ${(a.filesTouched || []).length} 个文件）`,
+  );
+
+  if (Array.isArray(a.commandsRun) && a.commandsRun.length > 0) {
+    const cmdList = a.commandsRun
+      .slice(-5)
+      .map((c) => {
+        const exitStr = typeof c.exitCode === 'number' ? `exit=${c.exitCode}` : c.status || 'ran';
+        return `\`${redactAuditText(c.command, 90)}\` (${exitStr})`;
+      })
+      .join(' ; ');
+    lines.push(`- 实际执行命令: ${cmdList}`);
+  } else {
+    lines.push(`- 实际执行命令: 无（未运行终端/系统命令）`);
+  }
+
+  if (Array.isArray(a.filesTouched) && a.filesTouched.length > 0) {
+    lines.push(`- 实际修改/写入文件: ${a.filesTouched.slice(0, 8).join(', ')}`);
+  } else {
+    lines.push(`- 实际修改/写入文件: 无（只读，未改动任何文件）`);
+  }
+
+  if (Array.isArray(otherRunningConversations) && otherRunningConversations.length > 0) {
+    const others = otherRunningConversations
+      .map((c) => `${String(c.conversationId || c.id || '').slice(0, 8)}「${redactAuditText(c.title || c.summary || '未命名', 28)}」(${c.runState}${c.lastAction ? `, 最近: ${redactAuditText(c.lastAction, 48)}` : ''})`)
+      .join('；');
+    lines.push(`- ⚠️ 警告：检测到桌面端另有 ${otherRunningConversations.length} 个 [Muse] 对话仍在后台运行: ${others}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function formatLiveTelemetrySummary(
+  audit,
+  { conversationId = null, runState = 'RUN_STATE_RUNNING', elapsedMs = 0 } = {},
+) {
+  const shortId = conversationId ? String(conversationId).slice(0, 8) : '-';
+  const secs = Math.max(0, Math.round(elapsedMs / 1000));
+  const a = audit || {};
+  const recent = Array.isArray(a.recentActions) ? a.recentActions.slice(-3) : [];
+  const actionsStr =
+    recent.length > 0
+      ? recent.map((act) => formatSingleAction(act)).join(' → ')
+      : a.lastActionSummary || '思考/规划中';
+  return `会话 ${shortId} | 真实状态=${runState} | 已运行 ${secs}s | 累计 ${a.totalToolCalls || 0} 次工具（命令 ${a.totalCommandsRun || 0} · 写文件 ${(a.filesTouched || []).length}）| 最近轨迹: ${actionsStr}`;
 }
 
 /**
@@ -286,6 +635,18 @@ export function readConversationTranscript(appDataDir, conversationId, opts = {}
       toolSteps: [],
       lastStepIndex: opts.afterStepIndex ?? -1,
       lastProgressSummary: '',
+      audit: {
+        totalToolCalls: 0,
+        commandsRun: [],
+        totalCommandsRun: 0,
+        filesTouched: [],
+        filesReadCount: 0,
+        recentActions: [],
+        lastUserInput: '',
+        lastActivityAt: null,
+        lastThinkingPreview: '',
+        lastActionSummary: '',
+      },
     };
   }
 

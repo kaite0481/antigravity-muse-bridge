@@ -1110,10 +1110,72 @@ test('buildAgentApiSendArgs builds two-step --as-user args and fallback cleanly,
     path.join(PROJECT_ROOT, 'plugin', 'sidecars', 'desktop_relay', 'relay.mjs'),
     'utf8',
   );
-  assert.match(relaySrc, /const RELAY_VERSION = '2\.1\.0'/);
+  assert.match(relaySrc, /const RELAY_VERSION = '2\.2\.0'/);
   assert.match(relaySrc, /buildAgentApiSendArgs/);
   assert.match(relaySrc, /two-step flow/);
   assert.match(relaySrc, /DeleteConversation/);
+  assert.match(relaySrc, /daemon\.desktop_steer/);
+  assert.match(relaySrc, /daemon\.desktop_stop/);
+  assert.match(relaySrc, /daemon\.desktop_inspect/);
+  assert.match(relaySrc, /isMuseReverseConversation/);
+});
+
+test('transcript-reader.mjs extracts ground-truth commands, exit codes, touched files, redacts secrets, and formats audit', () => {
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-12-31T01:00:00Z',
+      content: '<USER_REQUEST>\n用火绒检查日志但不要删文件\n</USER_REQUEST>',
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-31T01:00:02Z',
+      tool_calls: [
+        {
+          name: 'run_command',
+          args: {
+            CommandLine: '"HipsMain.exe -scan --token=Bearer abcdef1234567890"',
+            toolSummary: '"Run Huorong check"',
+          },
+        },
+        {
+          name: 'edit_file',
+          args: { Path: '"D:\\\\proj\\\\src\\\\report.md"' },
+        },
+      ],
+    }),
+    JSON.stringify({ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', exit_code: 0 }),
+    JSON.stringify({ step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'DONE' }),
+    JSON.stringify({
+      step_index: 4,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: '已完成检查，未删除任何文件。',
+    }),
+  ];
+
+  const parsed = parseTranscriptReply(lines, null, { afterStepIndex: -1 });
+  assert.equal(parsed.replyText, '已完成检查，未删除任何文件。');
+  assert.equal(parsed.audit.totalToolCalls, 2);
+  assert.equal(parsed.audit.totalCommandsRun, 1);
+  assert.equal(parsed.audit.commandsRun[0].exitCode, 0);
+  assert.match(parsed.audit.commandsRun[0].command, /HipsMain\.exe -scan/);
+  assert.doesNotMatch(parsed.audit.commandsRun[0].command, /abcdef1234567890/);
+  assert.match(parsed.audit.commandsRun[0].command, /\[REDACTED\]/);
+  assert.deepEqual(parsed.audit.filesTouched, ['src/report.md']);
+  assert.match(parsed.audit.lastUserInput, /用火绒检查日志/);
+
+  // Mid-run steer window: auditAfterStepIndex keeps full audit while afterStepIndex hides pre-steer reply
+  const steered = parseTranscriptReply(lines, null, { afterStepIndex: 4, auditAfterStepIndex: -1 });
+  assert.equal(steered.replyText, '');
+  assert.equal(steered.audit.totalToolCalls, 2);
 });
 
 test('HybridExecutor routes between Desktop Relay and CLI fallback according to executorBackend', async () => {
@@ -1234,7 +1296,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, '3.2.0');
+    assert.equal(manifest.version, '3.3.0');
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);
     assert.ok(Array.isArray(manifest.suggestedPrompts));

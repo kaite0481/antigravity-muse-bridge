@@ -2,6 +2,31 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.3.0] - 2026-12-31
+
+### Added
+- **Mid-Run Steering into Running Antigravity Conversation (`plugin/sidecars/desktop_relay/relay.mjs` v2.2.0, `daemon/reverse-manager.mjs`, `daemon/ws-hub.mjs`, `daemon/server.mjs`)**:
+  - Added `daemon.desktop_steer` RPC so follow-up constraints or corrections sent while Antigravity is actively running (`REVERSE_BUSY`) are injected directly into the **same running conversation** via `agentapi send-message --as-user` without rejecting, aborting, or opening a duplicate conversation.
+  - Captures pre-steer `replyAfterStepIndex` before injecting so the active poll loop extends cleanly and never prematurely resolves with stale pre-steer output.
+- **Honest Soft-Stop with Ground-Truth `GetConversation` Verification (`daemon.desktop_stop`)**:
+  - `/agy stop` and `agy-cmd {"action":"stop"}` now inject a high-priority urgent stop directive into active `[Muse]` conversations, poll `GetConversation` to verify actual `RUN_STATE_IDLE` transition, and **never falsely report stopped** if Antigravity is still `RUN_STATE_RUNNING` (reporting the exact running tool/command instead).
+  - Strictly isolates non-`[Muse]` developer conversations via client-side `isMuseReverseConversation()` filtering (`muse-bridge` + `reverse` tags or `[Muse]` title prefix).
+  - Ordinary `/agy stop` releases back to `IDLE` without trapping Muse in an `ABORTED` lock requiring a destructive `reset`, and preserves the bound conversation.
+- **Full Ground-Truth Monitoring & Real Execution Audit (`transcript-reader.mjs`, `daemon.desktop_inspect`, `GET /api/v1/reverse/inspect`)**:
+  - Parses real tool calls, shell commands (unwrapping JSON-quoted & truncated args with secret redaction), exit codes, and modified files directly from on-disk `transcript.jsonl`.
+  - Automatically appends a compact `[真实执行审计 · transcript.jsonl 底层核验]` block to every `[AGY-RESULT]`, pushes live ground-truth tool progress when Muse is idle, and adds `/agy inspect` / `agy-cmd {"action":"inspect"}` + `GET /api/v1/reverse/inspect` for instant live inspection of all `[Muse]` conversations.
+- **Workspace Directory Selection via Muse (`shared/config.mjs`, `daemon/reverse-manager.mjs`, `extension/protocol-parser.js`)**:
+  - Added `resolveAllowedWorkspace()` supporting both full paths and short folder aliases (e.g., `/agy cwd 反重力` or `{"action":"cwd","cwd":"Downloads"}`) strictly within `allowedWorkspaces`, switching active working directory while staying in the exact same conversation.
+  - Updated `extension/clean-chat.js` and `dashboard/index.html` Muse prompt templates for `inspect`, `cwd`, `new`, and `steer`.
+
+### Fixed
+- **Strict Sticky Conversation Binding (Eliminated All 5 Unwanted New-Conversation Triggers)**:
+  - Removed automatic conversation clearing on `ext.page_loaded`, `/agy reset`, task `aborted`/`error`/`timeout`, and `mode` or `cwd` changes; a new Antigravity conversation is now opened **only** when explicitly requested (`/agy new`, `{"action":"new"}`, `"newConversation": true`) or when the bound conversation was deleted in Desktop.
+- **Muse Desktop Background-Window Composer & Busy-State Reliability (`extension/dom-engine.js`, `extension/content.js`)**:
+  - Updated `isVisibleElement()` / `findComposerElements()` to inspect ancestor `aria-hidden="true"` and `pointer-events: none` (preventing Muse's permanently-mounted hidden `hatch-composer-stop-button` from causing false `busy: true` locks) and exclude microphone/stop buttons from `type="submit"` fallback matching.
+  - Hardened `injectTextIntoMuse()` with submission-clear polling so background/minimized Electron windows reliably wait for React to unlock the Send button and confirm delivery.
+- **Comprehensive v3.3.0 Test Coverage**: Expanded automated suite to **56/56 passing tests**.
+
 ## [3.2.0] - 2026-12-26
 
 ### Fixed
