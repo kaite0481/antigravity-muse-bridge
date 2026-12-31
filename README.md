@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20%C2%B7%20Edge%20%C2%B7%20Antigravity-0078D4?style=flat-square&logo=windows" alt="Platform" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D%2022%20LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/Release-v3.3.2-6366F1?style=flat-square" alt="Release v3.3.2" />
+    <img src="https://img.shields.io/badge/Release-v3.3.3-6366F1?style=flat-square" alt="Release v3.3.3" />
     <img src="https://img.shields.io/badge/UI-SEP--1865%20MCP%20Apps-EC4899?style=flat-square" alt="SEP-1865 MCP Apps" />
     <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License MIT" />
   </p>
@@ -27,7 +27,7 @@
 | **🖥️ Muse 桌面版 CDP 直连（v3.0 · 零 Edge）** | 直接通过官方 WebView2 策略端口 `127.0.0.1:9229` 连入 **Meta Muse Windows 桌面端 (`Muse.Root.exe`)**，彻底弃用 Edge 与扩展手动加载！支持自动切换 `AGY-Bridge` 旁聊、双通道主备自动切换与防重复触发；桌面端关闭时可无缝回退至 Edge MV3 扩展。 |
 | **✨ 纯净对话模式 & 3D 欧泊陶瓷裂开胶囊（v3.2.0）** | 在 Meta Muse 桌面端/网页端自动对人类隐藏 `agy-cmd` 代码块、`[AGY-STATUS]`、`[AGY-RESULT]` 大段技术返回（底层仍完整保留供 Muse 理解与防回声），并用可自由拖拽吸边的 **「梦幻欧泊瓷釉 × 珍珠瓷白」3D 光追活体裂开胶囊**（闭合态轻呼吸/扫光/3D 好奇微张/吞咽弹跳，展开时 `+15° / -15°` 两段式优雅掰开并架起 **柔和 6 层全息极光能量桥 + 居中磨砂状态栏 + 清爽报告卡片**，尊重 `prefers-reduced-motion`）展示实时进度与一键控制；守护进程默认 `silentStatusPush: true` 源头静默中间刷屏气泡，连带净化手机端！ |
 | **🧠 智能单会话锁定、实时插话纠偏与全透明审计（v3.3.0）** | **永久锁定同一 Antigravity 对话**（页面刷新、`stop`、`reset`、切换工作目录或 `plan/auto` 模式均不开新对话；仅显式 `/agy new` 或 `newConversation: true` 才新开）；**运行中实时插话纠偏（Mid-run Steer）**直接经 `agentapi` 注入正在执行的对话，不再被拒收；支持通过 Muse 按文件夹短名或路径切换白名单目录（`/agy cwd`）；**诚实软急停**注入高优先级急停指令并轮询 `GetConversation` 核验真实 `RUN_STATE`（绝不谎报已停，且严格隔离非 `[Muse]` 开发对话）；新增 `/agy inspect` 与 `GET /api/v1/reverse/inspect`，并将基于 `transcript.jsonl` 提取的 `[真实执行审计]` 自动附于每次 `[AGY-RESULT]`，让 Muse 实时看清反重力的真实命令、退出码与文件改动！ |
-| **🔄 面板自动检查更新 & 一键安全升级（v3.3.2）** | 在 Antigravity 原生 **「Muse 协同大盘」**（及备用 Web 控制台）顶部栏内置自动版本检测（启动自动检查 + 每 6 小时静默巡检 + Windows 系统代理自适应）：发现新版即亮起 **`新版 vX.Y.Z · 升级`** 提示胶囊，点击弹出原生更新说明弹窗并支持 **一键下载 → 强制 SHA-256 完整性校验 → 后台静默原地升级 → 可选自动重启 Antigravity 桌面端**，再也不用手动跑去 GitHub 盯更新！ |
+| **🔄 面板自动检查更新 & 零噪音隐藏协议（v3.3.2 ~ v3.3.3）** | 在 Antigravity 原生 **「Muse 协同大盘」**（及备用 Web 控制台）顶部栏内置自动版本检测与 **一键 SHA-256 安全升级**（启动自动检查 + 每 6 小时静默巡检 + Windows 系统代理自适应 + 可选自动重启 Antigravity 桌面端）；远程交互与工作目录协议全部下沉至 Antigravity 原生隐藏规则 `plugin/rules/AGENTS.md`，反重力聊天气泡彻底告别 280 字协议墙，仅留极简 **`[Muse]`** 前缀（仅首次/切换目录附 `[Muse · cwd=...]`），更清爽且每轮直省 ~250 Tokens！ |
 | **🎯 新机零配置自动建旁聊、写永久记忆 & 远程多选项交互（v3.3.1）** | **全新用户装完即用**：首次连接 Muse 自动点击新建旁聊、自动重命名为 **`AGY-Bridge`**，并自动将精简协议写入 Muse 永久 **「记忆」**（独立小节，严禁改动 **「人设」** 与个人记忆，支持 `/agy sync`、胶囊与大盘一键重同步）；**远程选项交互升级**：支持单题 5+ 选项不截断、多题逐题向导（`问题 1/N → N/N` + 一句答全）、桌面端卡片底部内嵌自定义输入框 & 手机端 `其他（自定义输入）` 按钮，以及桌面原生弹窗/权限等待实时提醒；**1 行极简审计**（只读干净任务仅附 1 行紧凑审计，改文件/报错时自动展开完整核验）与 **中文目录别名**（如「下载文件夹」「桌面」「文档」）；安装器新增 **安装完成后一键自动重启 Antigravity 桌面端**，彻底杜绝热更新插件后的侧边栏点不开问题！ |
 
 ---
@@ -116,7 +116,7 @@ irm https://raw.githubusercontent.com/kaite0481/antigravity-muse-bridge/main/scr
 
 **方式 B2 — 下载便携 ZIP 双击部署（纯鼠标 · 零命令行）**：
 
-1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.3.2-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
+1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.3.3-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
 2. **双击根目录的 `一键部署到新电脑.bat`**（自动装 Node 22+、装插件、启服务、生成 `local-pair.json`、复制 `extension` 路径并打开 Edge）。
 3. **如需启用 Muse 桌面版直连（零 Edge）**：在独立终端运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\enable-muse-desktop-cdp.ps1`（会弹 1 次 UAC 授权，自动重启并校验 `127.0.0.1:9229`）。
 

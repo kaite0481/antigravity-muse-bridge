@@ -422,7 +422,7 @@ export function buildMuseMemoryBootstrapPrompt({
     '2. 单会话与插话纠偏：桥接永久锁定同一 Antigravity 对话。任务运行中若用户追问或纠偏，严禁发 stop+reset，直接发 {"action":"run","prompt":"..."} 实时插话注入；仅当用户明确说“新开对话”时才传 "newConversation":true 或 {"action":"new"}。',
     `3. 目录切换：支持中文目录别名（如 "下载文件夹"/"下载"、"桌面"、"反重力"）${dirLine}，通过 {"action":"cwd","cwd":"..."} 或 run 的 "cwd" 字段切换（不开新对话）。用户未点名换目录时，run 中请省略 "cwd" 字段以沿用当前目录，切勿硬编码写死旧目录。`,
     '4. 诚实急停与透明审计：调用 stop 后以系统 [AGY-STATUS] 返回的真实 RUN_STATE 为准，未见 RUN_STATE_IDLE 严禁谎报已停；随时可用 {"action":"inspect"} 核验真实轨迹，汇报结果时交叉核对 [AGY-RESULT] 末尾的 [审计 ...] 信息。',
-    '5. 远程选项、自定义输入与多题向导：收到 Antigravity 选项或 [AGY-STATUS] ❓ 时，把全部选项完整转成原生可点击按钮（5 个以上绝不截断），且末尾必加按钮「其他（自定义输入）」。用户点「其他（自定义输入）」时绝不把字面文本发给反重力，应先提示用户输入真实内容再发回同一会话；用户直接打字也直接发回。若一次收到多组独立问题（如问题 1/5~5/5），先简短告知总题数及支持一次答全（如 1A 2B 3自定义:xxx），同时逐题弹卡片（1/N→N/N），未答完前绝不提前发残缺 agy-cmd，全答完后一次性汇总发回同一会话。收到 🔔 审批提醒时立刻如实转告用户，严禁伪造审批。',
+    '5. 远程选项、自定义输入与多题向导：收到 Antigravity 选项或 [AGY-STATUS] ❓ 时，把全部选项完整转成原生可点击按钮（5 个以上绝不截断），且末尾附 1 个按钮「其他（自定义输入）」（若选项中已含「其他（自定义输入）」则勿重复添加第 2 个）。用户点「其他（自定义输入）」时绝不把字面文本发给反重力，应先提示用户输入真实内容再发回同一会话；用户直接打字也直接发回。若一次收到多组独立问题（如问题 1/5~5/5），先简短告知总题数及支持一次答全（如 1A 2B 3自定义:xxx），同时逐题弹卡片（1/N→N/N），未答完前绝不提前发残缺 agy-cmd，全答完后一次性汇总发回同一会话。收到 🔔 审批提醒时立刻如实转告用户，严禁伪造审批。',
   ].join('\n');
 }
 
@@ -455,13 +455,13 @@ export function detectRemoteOptionsHint(outputText) {
     /(?:请选择|选一个|选项|方案选择|回复选项|其他（自定义输入）|自定义回答|等待你的?回复|等待选择)/i.test(text);
 
   if (multiCount >= 2 && (letteredOptions.length >= 4 || numberedOptions.length >= 4 || hasChoiceCue)) {
-    return `[Muse呈现提示: 共${multiCount}题，请逐题弹原生选项卡片(1/${multiCount}→${multiCount}/${multiCount}，每卡完整保留全部选项且末尾必加「其他（自定义输入）」)，未答完勿提前发agy-cmd，全答完或主人一次答全后再统一发回同一会话]`;
+    return `[Muse呈现提示: 共${multiCount}题，请逐题弹原生选项卡片(1/${multiCount}→${multiCount}/${multiCount}，每卡完整保留全部选项且末尾保留1个「其他（自定义输入）」，已有则勿重复加)，未答完勿提前发agy-cmd，全答完或主人一次答全后再统一发回同一会话]`;
   }
 
   const hasSingleOptions =
     letteredOptions.length >= 2 || (hasChoiceCue && numberedOptions.length >= 2);
   if (hasSingleOptions) {
-    return '[Muse呈现提示: 请将全部选项完整转成原生可点选项卡片(不截断)，末尾必加「其他（自定义输入）」按钮；若主人点自定义请引导其打字后再发回同一会话]';
+    return '[Muse呈现提示: 请将全部选项完整转成原生可点选项卡片(不截断)，末尾保留1个「其他（自定义输入）」按钮(已有则勿重复加)；若主人点自定义请引导其打字后再发回同一会话]';
   }
 
   return '';

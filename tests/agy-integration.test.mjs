@@ -1151,7 +1151,7 @@ test('buildAgentApiSendArgs builds two-step --as-user args and fallback cleanly,
     path.join(PROJECT_ROOT, 'plugin', 'sidecars', 'desktop_relay', 'relay.mjs'),
     'utf8',
   );
-  assert.match(relaySrc, /const RELAY_VERSION = '2\.3\.0'/);
+  assert.match(relaySrc, /const RELAY_VERSION = '2\.4\.0'/);
   assert.match(relaySrc, /buildAgentApiSendArgs/);
   assert.match(relaySrc, /two-step flow/);
   assert.match(relaySrc, /DeleteConversation/);
@@ -1161,7 +1161,17 @@ test('buildAgentApiSendArgs builds two-step --as-user args and fallback cleanly,
   assert.match(relaySrc, /isMuseReverseConversation/);
   assert.match(relaySrc, /waiting_question/);
   assert.match(relaySrc, /waiting_approval/);
-  assert.match(relaySrc, /强制指定工作目录/);
+  assert.match(relaySrc, /lastAnnouncedCwdByConv/);
+  assert.doesNotMatch(relaySrc, /远程交互协议：主人当前通过手机端/, 'verbose protocol wall must live in hidden plugin/rules/AGENTS.md, not user chat bubbles');
+
+  const rulesSrc = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'plugin', 'rules', 'AGENTS.md'),
+    'utf8',
+  );
+  assert.match(rulesSrc, /Muse Remote Control Protocol/);
+  assert.match(rulesSrc, /cwd=/);
+  assert.match(rulesSrc, /ask_question/);
+  assert.match(rulesSrc, /问题 1\/N/);
 });
 
 test('transcript-reader.mjs extracts ground-truth commands, exit codes, touched files, redacts secrets, and formats audit', () => {
@@ -1434,7 +1444,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.2' : manifest.version);
+    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.3' : manifest.version);
     assert.match(manifest.version, /^3\.3\.\d+$/);
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);

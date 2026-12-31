@@ -1065,7 +1065,7 @@ test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore i
   assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '3.3.2');
+  assert.equal(manifest.version, '3.3.3');
   assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
   assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
 });
@@ -1537,6 +1537,28 @@ test('v3.3.1 clean-chat mounts inline custom-input box on latest 5+ option card,
   assert.equal(afterReply.customOptionMounted, false);
   assert.equal(mockDoc.querySelectorAll('[data-agy-custom-box="1"]').length, 0);
   assert.equal(buttons[5].getAttribute('data-agy-custom-replaced'), null);
+
+  // Deduplicates two adjacent custom-input buttons (e.g. "E. 其他（自定义输入）" + "其他（自定义输入）") even after reply
+  const dupLabels = ['A. 选项一', 'B. 选项二', 'E. 其他（自定义输入）', '其他（自定义输入）'];
+  const dupBtns = dupLabels.map((lbl) => makeInteractiveEl('button', {}, [lbl]));
+  const dupStack = makeInteractiveEl('div', {}, dupBtns);
+  const dupBubble = makeInteractiveEl('div', { id: 'assistant-msg-dup' }, [
+    makeInteractiveEl('p', {}, ['请选择：']),
+    dupStack,
+  ]);
+  body.appendChild(dupBubble);
+  const dupReply = makeInteractiveEl('div', { id: 'user-msg-dup' }, ['A. 选项一']);
+  body.appendChild(dupReply);
+  C.applyCleanChatPass(
+    mockDoc,
+    [
+      { id: 'assistant-msg-dup', role: 'assistant', content: '请选择：', quickReplies: dupLabels, element: dupBubble },
+      { id: 'user-msg-dup', role: 'user', content: 'A. 选项一', quickReplies: [], element: dupReply },
+    ],
+    { enabled: true, sideChatMatched: true, isMainChat: false },
+  );
+  assert.equal(dupBtns[2].getAttribute('data-agy-custom-replaced'), null);
+  assert.equal(dupBtns[3].getAttribute('data-agy-custom-replaced'), '1');
 });
 
 

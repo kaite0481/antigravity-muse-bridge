@@ -2,6 +2,17 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.3.3] - 2026-12-31
+
+### Changed
+- **Zero-Noise Antigravity Chat Bubbles — Invisible Native Plugin Rules (`plugin/rules/AGENTS.md`, `plugin/sidecars/desktop_relay/relay.mjs` v2.4.0)**:
+  - Moved the entire `[远程交互协议]` (non-blocking remote options, 5+ options without truncation, `问题 1/N ~ N/N` multi-question wizard, custom-input guidance) and `[强制指定工作目录]` specification out of visible user chat bubbles and into Antigravity's native hidden plugin rule file (`plugin/rules/AGENTS.md`, strictly scoped to `[Muse]` conversations so ordinary local Desktop sessions remain unaffected).
+  - Trimmed visible messages sent from Muse to Antigravity down to an ultra-clean `[Muse] <prompt>` prefix (~6 chars instead of ~280 chars), appending a compact `[Muse · cwd=<PATH>]` tag only on the first turn of a new conversation or when the working directory actually changes (`lastAnnouncedCwdByConv`), saving ~250 tokens per turn while giving the protocol higher system-rule priority.
+
+### Fixed
+- **Duplicate Custom-Input Button Deduplication (`extension/clean-chat.js`, `shared/protocol.mjs`)**:
+  - Updated Muse memory bootstrap rules and real-time `[Muse呈现提示]` micro-hints to avoid appending a second `其他（自定义输入）` button when the option list already includes one, and enhanced `syncCustomOptionInput()` in `clean-chat.js` to visually deduplicate any adjacent duplicate custom-input buttons on both active and completed cards.
+
 ## [3.3.2] - 2026-12-31
 
 ### Added

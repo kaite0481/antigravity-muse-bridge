@@ -358,7 +358,32 @@
     const active = Boolean(opts.active);
     const list = Array.isArray(items) ? items : [];
     let activeBox = null;
-    let activeReplacedBtn = null;
+    const activeReplacedBtns = new Set();
+
+    // Deduplicate adjacent duplicate "其他（自定义输入）" buttons on any assistant option card
+    if (active && list.length > 0) {
+      for (let i = 0; i < list.length; i += 1) {
+        const it = list[i];
+        if (!it || it.role !== 'assistant' || !it.element || !Array.isArray(it.quickReplies) || it.quickReplies.length < 2) {
+          continue;
+        }
+        const labelSet = new Set(
+          it.quickReplies.map((s) => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean),
+        );
+        const cardBtns = safeQueryAll(it.element, 'button, [role="button"]').filter((btn) => {
+          if (!btn || isInsideAgyUi(btn, it.element)) return false;
+          const txt = String(btn.textContent || '').replace(/\s+/g, ' ').trim();
+          return Boolean(txt) && labelSet.has(txt);
+        });
+        const customBtns = cardBtns.filter((btn) => isCustomOptionButtonLabel(btn.textContent));
+        if (customBtns.length >= 2) {
+          for (let k = 1; k < customBtns.length; k += 1) {
+            activeReplacedBtns.add(customBtns[k]);
+            safeSetAttr(customBtns[k], 'data-agy-custom-replaced', '1');
+          }
+        }
+      }
+    }
 
     if (active && list.length > 0) {
       // Find the trailing visible message; only augment if the latest visible turn is an assistant option card
@@ -391,10 +416,14 @@
           const stackParent = findOptionStackContainer(matchedButtons, lastVisible.element);
           if (stackParent && typeof stackParent.appendChild === 'function') {
             ensureStyles(doc);
-            const lastBtn = matchedButtons[matchedButtons.length - 1];
-            if (isCustomOptionButtonLabel(lastBtn.textContent)) {
-              activeReplacedBtn = lastBtn;
-              safeSetAttr(lastBtn, 'data-agy-custom-replaced', '1');
+            for (let k = matchedButtons.length - 1; k >= 0; k -= 1) {
+              const btn = matchedButtons[k];
+              if (isCustomOptionButtonLabel(btn.textContent)) {
+                activeReplacedBtns.add(btn);
+                safeSetAttr(btn, 'data-agy-custom-replaced', '1');
+              } else {
+                break;
+              }
             }
 
             const existingBox =
@@ -492,12 +521,12 @@
       }
     }
     for (const oldBtn of safeQueryAll(doc, '[data-agy-custom-replaced="1"]')) {
-      if (oldBtn !== activeReplacedBtn) {
+      if (!activeReplacedBtns.has(oldBtn)) {
         safeRemoveAttr(oldBtn, 'data-agy-custom-replaced');
       }
     }
 
-    return { mounted: Boolean(activeBox), replacedButton: Boolean(activeReplacedBtn) };
+    return { mounted: Boolean(activeBox), replacedButton: activeReplacedBtns.size > 0 };
   }
 
   function applyCleanChatPass(doc, items, opts = {}) {

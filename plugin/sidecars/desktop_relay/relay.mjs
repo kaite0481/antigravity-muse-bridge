@@ -32,7 +32,7 @@ import {
   resolveProjectIdForCwd,
 } from './transcript-reader.mjs';
 
-const RELAY_VERSION = '2.3.0';
+const RELAY_VERSION = '2.4.0';
 const BRIDGE_WS_BASE = (
   process.env.MUSE_BRIDGE_WS_URL || 'ws://127.0.0.1:18790/ws/desktop-relay'
 ).replace(/\/+$/, '');
@@ -51,6 +51,12 @@ const DEFAULT_PROJECT_ID = process.env.ANTIGRAVITY_PROJECT_ID || '';
 const POLL_INTERVAL_MS = 1200;
 const APPROVAL_WAIT_ALERT_MS = 22000;
 const activeTasks = new Map(); // taskId -> taskState
+const lastAnnouncedCwdByConv = new Map(); // conversationId -> normalized cwd key
+
+function normalizeCwdKey(cwd) {
+  const s = String(cwd || '').trim().replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? s.toLowerCase() : s;
+}
 
 function log(level, ...parts) {
   const line = `[desktop-relay] [${new Date().toISOString()}] [${level}] ${parts.join(' ')}\n`;
@@ -100,25 +106,19 @@ function makeTitle(prompt) {
   return `[Muse] ${snippet}`;
 }
 
-function buildEffectivePrompt(prompt, { cwd = '', mode = '', isSteer = false, remoteOptionsGuide = true } = {}) {
-  const headerLines = [];
-  if (isSteer) {
-    headerLines.push('[用户/Muse 实时追问/纠偏指令 — 请立即在当前对话中按此最新要求调整执行，勿无视前文上下文]');
-  }
-  if (mode === 'plan') {
-    headerLines.push('[只读计划模式 — 请勿修改文件或执行破坏性命令]');
-  }
-  if (cwd) {
-    headerLines.push(
-      `[强制指定工作目录: ${cwd} — 本次任务必须在此目录下执行命令与读写文件，请勿默认停留在项目根目录或之前的目录]`,
-    );
-  }
-  if (remoteOptionsGuide && !isSteer) {
-    headerLines.push(
-      '[远程交互协议：主人当前通过手机端 Muse 远程操控，无法直接点击电脑桌面的 ask_question 弹窗。若需要主人做方案选择、确认或回答 1 个或多个问题（即使包含 5 个以上选项或同时 5 组独立问题），除非主人明确要求测试原生弹窗，否则请勿调用阻塞桌面的 ask_question 工具；请直接在回复中完整清晰地列出每个问题（多题时标明“问题 1/N”~“问题 N/N”）及全部选项（不要截断），明确附带“其他（自定义输入）”选项说明后立即结束本轮，等待主人选择由 Muse 发回。]',
-    );
-  }
-  return headerLines.length > 0 ? `${headerLines.join('\n')}\n${prompt}` : prompt;
+/**
+ * Builds the ultra-compact user message sent to Antigravity Desktop.
+ * Full remote interaction & workspace rules live invisibly in `plugin/rules/AGENTS.md`
+ * so the visible chat bubble stays clean while Antigravity always obeys them.
+ */
+function buildEffectivePrompt(prompt, { cwd = '', mode = '', isSteer = false, includeCwd = false } = {}) {
+  const tags = ['Muse'];
+  if (isSteer) tags.push('steer');
+  if (mode === 'plan') tags.push('plan');
+  const trimmedCwd = String(cwd || '').trim();
+  if (includeCwd && trimmedCwd) tags.push(`cwd=${trimmedCwd}`);
+  const prefix = `[${tags.join(' · ')}]`;
+  return tags.length > 1 ? `${prefix}\n${prompt}` : `${prefix} ${prompt}`;
 }
 
 function isWaitingRunState(runState) {
@@ -402,7 +402,13 @@ async function handleDesktopDispatch(ws, msg) {
       fallbackCwd: readDefaultCwdFromBridgeConfig(),
     });
     taskState.projectId = projectId;
-    const effectivePrompt = buildEffectivePrompt(prompt, { cwd, mode, isSteer: false });
+    const cwdKey = normalizeCwdKey(cwd);
+    const freshPrompt = buildEffectivePrompt(prompt, {
+      cwd,
+      mode,
+      isSteer: false,
+      includeCwd: Boolean(cwdKey),
+    });
 
     const createFreshDesktopConversation = async (reasonNote = '') => {
       const normalizedModel = normalizeDesktopModel(model);
@@ -426,7 +432,8 @@ async function handleDesktopDispatch(ws, msg) {
             throw new Error('CreateConversation returned no conversation.id');
           }
           await sleep(350);
-          await sendAgentApiMessage(shellId, effectivePrompt, projectId, { model: normalizedModel });
+          await sendAgentApiMessage(shellId, freshPrompt, projectId, { model: normalizedModel });
+          if (cwdKey) lastAnnouncedCwdByConv.set(shellId, cwdKey);
           log('INFO', `Created Desktop conversation ${shellId} via two-step flow (projectId=${projectId || '(none)'})`);
           taskState.conversationId = shellId;
           emitProgress(
@@ -445,13 +452,14 @@ async function handleDesktopDispatch(ws, msg) {
 
       const createBody = {
         ...baseBody,
-        prompt: [{ text: effectivePrompt }],
+        prompt: [{ text: freshPrompt }],
       };
       const created = await callConversationService('CreateConversation', createBody);
       const newId = created?.conversation?.id || created?.id;
       if (!newId) {
         throw new Error('CreateConversation returned no conversation.id');
       }
+      if (cwdKey) lastAnnouncedCwdByConv.set(newId, cwdKey);
       log('INFO', `Created Desktop conversation ${newId} (projectId=${projectId || '(none)'})`);
       taskState.conversationId = newId;
       emitProgress(
@@ -472,7 +480,16 @@ async function handleDesktopDispatch(ws, msg) {
           const before = readConversationTranscript(APP_DATA_DIR, requestedConvId);
           taskState.baselineStepIndex = before.lastStepIndex;
           taskState.replyAfterStepIndex = before.lastStepIndex;
-          await sendAgentApiMessage(requestedConvId, effectivePrompt, projectId, { model });
+          const prevCwdKey = lastAnnouncedCwdByConv.get(requestedConvId) || '';
+          const shouldAnnounceCwd = Boolean(cwdKey) && prevCwdKey !== cwdKey;
+          const reusePrompt = buildEffectivePrompt(prompt, {
+            cwd,
+            mode,
+            isSteer: false,
+            includeCwd: shouldAnnounceCwd,
+          });
+          await sendAgentApiMessage(requestedConvId, reusePrompt, projectId, { model });
+          if (cwdKey) lastAnnouncedCwdByConv.set(requestedConvId, cwdKey);
           conversationId = requestedConvId;
           reusedExisting = true;
           taskState.conversationId = conversationId;
@@ -833,8 +850,16 @@ async function handleDesktopSteer(ws, msg) {
       taskState.steers.push({ ts: new Date().toISOString(), prompt: prompt.slice(0, 200), cwd });
     }
 
-    const steerContent = buildEffectivePrompt(prompt, { cwd, mode, isSteer: true });
+    const steerCwdKey = normalizeCwdKey(cwd);
+    const prevSteerCwdKey = lastAnnouncedCwdByConv.get(targetConvId) || '';
+    const steerContent = buildEffectivePrompt(prompt, {
+      cwd,
+      mode,
+      isSteer: true,
+      includeCwd: Boolean(steerCwdKey) && prevSteerCwdKey !== steerCwdKey,
+    });
     await sendAgentApiMessage(targetConvId, steerContent, projectId, { model });
+    if (steerCwdKey) lastAnnouncedCwdByConv.set(targetConvId, steerCwdKey);
 
     const info = await getConversationInfo(targetConvId);
     log('INFO', `Steered active Desktop conversation ${targetConvId} (runState=${info.runState})`);
