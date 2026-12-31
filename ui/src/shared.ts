@@ -16,14 +16,41 @@ import { decodeBase64Utf8, renderCodeBlockHtml, renderLightMarkdown } from "./ma
 export interface ExtensionState {
   connected?: boolean;
   extensionId?: string;
-  tabId?: number;
+  tabId?: number | string;
   url?: string;
   title?: string;
   sideChatName?: string;
   sideChatMatched?: boolean;
   calibrated?: boolean;
   busy?: boolean;
+  transport?: string;
   lastSeenAt?: string;
+}
+
+export interface UpdateAssetInfo {
+  name?: string;
+  url?: string;
+  size?: number;
+  sha256?: string | null;
+}
+
+export interface UpdateState {
+  status?: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "verifying" | "installing" | "error" | string;
+  currentVersion?: string;
+  latestVersion?: string | null;
+  hasUpdate?: boolean;
+  releaseTag?: string | null;
+  releaseName?: string | null;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  publishedAt?: string | null;
+  installerAsset?: UpdateAssetInfo | null;
+  checkedAt?: string | null;
+  progress?: number;
+  message?: string;
+  error?: string | null;
+  targetInstallDir?: string;
+  upgradeLogFile?: string | null;
 }
 
 export interface DesktopRelayState {
@@ -127,13 +154,19 @@ export interface BridgeConfig {
     showFloatingPill?: boolean;
     hideResultMessages?: boolean;
   };
+  updates?: {
+    autoCheck?: boolean;
+    checkIntervalHours?: number;
+  };
 }
 
 export interface BridgeStatus {
+  version?: string;
   lockState?: "IDLE" | "FORWARD_BUSY" | "REVERSE_BUSY" | "ABORTED" | string;
   killSwitch?: boolean;
   killSwitchReason?: string;
   extension?: ExtensionState;
+  update?: UpdateState;
   desktopRelay?: DesktopRelayState;
   activeBackend?: "desktop" | "agy-cli" | string;
   agyHealth?: AgyHealthState;

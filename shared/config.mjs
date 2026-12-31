@@ -53,6 +53,10 @@ export const DEFAULT_CONFIG = Object.freeze({
     showFloatingPill: true,
     hideResultMessages: true,
   },
+  updates: {
+    autoCheck: true,
+    checkIntervalHours: 6,
+  },
   extension: {
     allowedOrigins: [],
   },
@@ -259,6 +263,15 @@ export function normalizeConfig(raw) {
   if (!Array.isArray(merged.reverse.allowedWorkspaces)) {
     merged.reverse.allowedWorkspaces = cloneJson(DEFAULT_CONFIG.reverse.allowedWorkspaces);
   }
+  if (!isPlainObject(merged.updates)) {
+    merged.updates = cloneJson(DEFAULT_CONFIG.updates);
+  }
+  merged.updates.autoCheck = merged.updates.autoCheck !== false;
+  const checkHrs = Number(merged.updates.checkIntervalHours);
+  merged.updates.checkIntervalHours =
+    Number.isFinite(checkHrs) && checkHrs >= 1 && checkHrs <= 168
+      ? Math.round(checkHrs)
+      : DEFAULT_CONFIG.updates.checkIntervalHours;
   if (!Array.isArray(merged.extension.allowedOrigins)) {
     merged.extension.allowedOrigins = [];
   }

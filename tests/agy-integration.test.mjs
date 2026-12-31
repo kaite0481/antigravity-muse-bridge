@@ -606,6 +606,31 @@ function startMockDaemonServer(initialToken) {
         );
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/api/v1/control/check-update') {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            update: {
+              status: 'available',
+              currentVersion: '3.3.1',
+              latestVersion: '3.3.2',
+              hasUpdate: true,
+            },
+          }),
+        );
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/control/apply-update') {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            started: true,
+            targetVersion: '3.3.2',
+            restartAntigravity: Boolean(body?.restartAntigravity),
+          }),
+        );
+        return;
+      }
 
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Not found' }));
@@ -922,6 +947,21 @@ test('mcp/mcp-stdio.mjs v2.0 handles SEP-1865 resources, entrypoints, card tools
     });
     assert.equal(appNewConv.result.structuredContent.ok, true);
     assert.equal(appNewConv.result.structuredContent.conversationId, 'desk-fresh-001');
+
+    const appCheckUpd = await rpc.request('tools/call', {
+      name: 'muse_app_control',
+      arguments: { action: 'check_update', force: true },
+    });
+    assert.equal(appCheckUpd.result.structuredContent.ok, true);
+    assert.equal(appCheckUpd.result.structuredContent.update.latestVersion, '3.3.2');
+
+    const appApplyUpd = await rpc.request('tools/call', {
+      name: 'muse_app_control',
+      arguments: { action: 'apply_update', restartAntigravity: true },
+    });
+    assert.equal(appApplyUpd.result.structuredContent.ok, true);
+    assert.equal(appApplyUpd.result.structuredContent.started, true);
+    assert.equal(appApplyUpd.result.structuredContent.restartAntigravity, true);
 
     const appCfgGet = await rpc.request('tools/call', { name: 'muse_app_config', arguments: {} });
     assert.equal(appCfgGet.result.structuredContent.ok, true);
@@ -1394,7 +1434,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.1' : manifest.version);
+    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.2' : manifest.version);
     assert.match(manifest.version, /^3\.3\.\d+$/);
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);

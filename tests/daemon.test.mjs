@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -6,6 +7,14 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { createBridgeServer } from '../daemon/server.mjs';
+import {
+  BridgeUpdater,
+  compareSemver,
+  INSTALLER_ASSET_NAME,
+  isAllowedDownloadUrl,
+  parseAssetDigest,
+  parseSha256Sums,
+} from '../daemon/updater.mjs';
 import {
   buildMuseMemoryBootstrapPrompt,
   chunkReplyText,
@@ -2291,6 +2300,143 @@ describe('Bridge Daemon: Muse Memory Protocol Auto-Sync & Real-Time Option Micro
     } finally {
       await ext2.close();
       await daemon2.stop();
+    }
+  });
+});
+
+describe('Bridge Daemon: In-Dashboard Auto-Update Checker & SHA-256 Verified Upgrader (v3.3.2)', () => {
+  it('compares semver, validates official GitHub HTTPS URLs, parses SHA256SUMS, and enforces SHA-256 integrity', async () => {
+    assert.equal(compareSemver('v3.3.2', '3.3.1'), 1);
+    assert.equal(compareSemver('3.3.2', 'v3.3.2'), 0);
+    assert.equal(compareSemver('3.3.2-rc.1', '3.3.2'), -1);
+    assert.equal(compareSemver('3.10.0', '3.3.9'), 1);
+
+    assert.equal(isAllowedDownloadUrl('https://github.com/kaite0481/antigravity-muse-bridge/releases/download/v3.3.2/antigravity-muse-bridge-installer.exe'), true);
+    assert.equal(isAllowedDownloadUrl('https://objects.githubusercontent.com/some/file.exe'), true);
+    assert.equal(isAllowedDownloadUrl('http://github.com/insecure.exe'), false);
+    assert.equal(isAllowedDownloadUrl('https://evil.example.com/fake.exe'), false);
+
+    const fakeExe = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(120 * 1024, 0x41)]);
+    const validSha = crypto.createHash('sha256').update(fakeExe).digest('hex');
+    const badSha = '0'.repeat(64);
+
+    assert.equal(parseAssetDigest(`sha256:${validSha.toUpperCase()}`), validSha);
+    assert.equal(parseAssetDigest('md5:1234'), null);
+    const sumsMap = parseSha256Sums(`${validSha}  ${INSTALLER_ASSET_NAME}\n`);
+    assert.equal(sumsMap.get(INSTALLER_ASSET_NAME), validSha);
+
+    const logsDir = path.join(makeTempHome(), 'logs');
+
+    // 1. Tampered payload MUST be rejected & deleted before launch
+    let tamperedLaunched = false;
+    const tamperedUpdater = new BridgeUpdater({
+      currentVersion: '3.3.1',
+      logsDir,
+      fetchJson: async () => ({
+        tag_name: 'v3.4.0',
+        name: 'v3.4.0',
+        html_url: 'https://github.com/kaite0481/antigravity-muse-bridge/releases/tag/v3.4.0',
+        body: '## Highlights\n- Security fix',
+        published_at: '2026-12-31T02:00:00Z',
+        assets: [
+          {
+            name: INSTALLER_ASSET_NAME,
+            size: fakeExe.length,
+            digest: `sha256:${badSha}`,
+            browser_download_url: 'https://github.com/kaite0481/antigravity-muse-bridge/releases/download/v3.4.0/antigravity-muse-bridge-installer.exe',
+          },
+        ],
+      }),
+      downloadFile: async (_url, dest) => {
+        fs.writeFileSync(dest, fakeExe);
+      },
+      launchInstaller: () => {
+        tamperedLaunched = true;
+      },
+    });
+    const chkBad = await tamperedUpdater.checkForUpdates({ force: true });
+    assert.equal(chkBad.hasUpdate, true);
+    assert.equal(chkBad.latestVersion, '3.4.0');
+    const applyBad = await tamperedUpdater.applyUpdate({ restartAntigravity: true });
+    assert.equal(applyBad.ok, false);
+    assert.match(applyBad.error, /SHA-256/);
+    assert.equal(tamperedLaunched, false, 'Must NEVER execute installer on SHA-256 mismatch');
+
+    // 2. Verified payload passes SHA-256 & invokes detached launcher via HTTP API
+    const launchCalls = [];
+    const goodUpdater = new BridgeUpdater({
+      currentVersion: '3.3.1',
+      logsDir,
+      fetchJson: async () => ({
+        tag_name: 'v3.3.2',
+        name: 'v3.3.2 Auto-Update',
+        html_url: 'https://github.com/kaite0481/antigravity-muse-bridge/releases/tag/v3.3.2',
+        body: '- In-dashboard auto-update check & one-click upgrade',
+        published_at: '2026-12-31T02:00:00Z',
+        assets: [
+          {
+            name: INSTALLER_ASSET_NAME,
+            size: fakeExe.length,
+            digest: `sha256:${validSha}`,
+            browser_download_url: 'https://github.com/kaite0481/antigravity-muse-bridge/releases/download/v3.3.2/antigravity-muse-bridge-installer.exe',
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            browser_download_url: 'https://github.com/kaite0481/antigravity-muse-bridge/releases/download/v3.3.2/SHA256SUMS.txt',
+          },
+        ],
+      }),
+      fetchText: async () => `${validSha}  ${INSTALLER_ASSET_NAME}\n`,
+      downloadFile: async (_url, dest, { onProgress }) => {
+        onProgress?.(0.5, fakeExe.length / 2, fakeExe.length);
+        fs.writeFileSync(dest, fakeExe);
+        onProgress?.(1, fakeExe.length, fakeExe.length);
+      },
+      launchInstaller: (opts) => {
+        launchCalls.push(opts);
+        return { pid: 99999 };
+      },
+    });
+
+    const homeDir = makeTempHome();
+    const daemon = await createBridgeServer({
+      homeDir,
+      port: 0,
+      pingIntervalMs: 0,
+      updater: goodUpdater,
+      executor: createFakeExecutor(async () => ({ ok: true, status: 'completed', output: 'ok', exitCode: 0 })),
+    });
+    await daemon.start();
+    const authHeaders = { Authorization: `Bearer ${daemon.token}` };
+    try {
+      const checkRes = await httpReq(daemon.url, 'POST', '/api/v1/control/check-update', {
+        headers: authHeaders,
+        body: { force: true },
+      });
+      assert.equal(checkRes.status, 200);
+      assert.equal(checkRes.json.ok, true);
+      assert.equal(checkRes.json.update.hasUpdate, true);
+      assert.equal(checkRes.json.update.latestVersion, '3.3.2');
+
+      const stRes = await httpReq(daemon.url, 'GET', '/api/v1/status', { headers: authHeaders });
+      assert.equal(stRes.status, 200);
+      assert.equal(stRes.json.version, '3.3.1');
+      assert.equal(stRes.json.update.status, 'available');
+
+      const applyRes = await httpReq(daemon.url, 'POST', '/api/v1/control/apply-update', {
+        headers: authHeaders,
+        body: { restartAntigravity: true },
+      });
+      assert.equal(applyRes.status, 200);
+      assert.equal(applyRes.json.ok, true);
+      assert.equal(applyRes.json.started, true);
+      assert.equal(applyRes.json.sha256, validSha);
+      assert.equal(launchCalls.length, 1);
+      assert.equal(launchCalls[0].restartAntigravity, true);
+      assert.equal(fs.existsSync(launchCalls[0].installerPath), true);
+      fs.rmSync(path.dirname(launchCalls[0].installerPath), { recursive: true, force: true });
+    } finally {
+      await daemon.stop();
     }
   });
 });

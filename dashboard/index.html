@@ -20,6 +20,9 @@
         </div>
 
         <div class="topbar-actions">
+          <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm" title="检查 GitHub 最新版本并一键升级">
+            ⬆ v— · 检查更新
+          </button>
           <button type="button" id="btn-token-modal" class="btn btn-ghost btn-sm" title="查看或手动设置本地 Bearer Token">
             🔑 Token / 鉴权
           </button>
@@ -690,6 +693,22 @@
       </div>
     </div>
   </div>
+
+  <!-- Native Auto-Update Modal -->
+  <dialog id="update-dialog" class="upd-dialog" closedby="any" aria-labelledby="web-upd-title">
+    <div class="upd-dialog-head">
+      <h1 id="web-upd-title">⬆ 版本检查与一键升级</h1>
+      <form method="dialog"><button type="submit" value="cancel" class="btn btn-sm btn-ghost" aria-label="关闭">✕</button></form>
+    </div>
+    <div class="upd-dialog-body" id="web-upd-body"></div>
+    <div class="upd-dialog-foot">
+      <button type="button" id="btn-web-upd-recheck" class="btn btn-sm btn-ghost">↻ 重新检查</button>
+      <div class="upd-dialog-actions">
+        <form method="dialog"><button type="submit" value="cancel" class="btn btn-secondary" autofocus>稍后再说</button></form>
+        <button type="button" id="btn-web-upd-apply" class="btn btn-primary hidden">⬆ 立即下载并升级</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

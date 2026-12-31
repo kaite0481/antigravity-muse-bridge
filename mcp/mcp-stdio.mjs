@@ -519,15 +519,27 @@ export const MCP_TOOLS = [
   {
     name: 'muse_app_control',
     description:
-      'App-only tool for emergency abort, kill switch toggle, reset, clear conversation context, and start a fresh Desktop conversation.',
+      'App-only tool for emergency abort, kill switch toggle, reset, clear conversation context, start a fresh Desktop conversation, sync Muse memory protocol, check for updates, and apply verified updates.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['abort', 'kill_on', 'kill_off', 'reset', 'clear_context', 'new_conversation'],
+          enum: [
+            'abort',
+            'kill_on',
+            'kill_off',
+            'reset',
+            'clear_context',
+            'new_conversation',
+            'sync_protocol',
+            'check_update',
+            'apply_update',
+          ],
         },
         reason: { type: 'string' },
+        restartAntigravity: { type: 'boolean' },
+        force: { type: 'boolean' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -905,6 +917,24 @@ async function handleToolCall(name, args = {}) {
         res = await callDaemon('POST', '/api/v1/control/new-conversation', {
           body: { reason },
           timeoutMs: 15000,
+        });
+      } else if (action === 'sync_protocol') {
+        res = await callDaemon('POST', '/api/v1/control/sync-protocol', {
+          body: { force: safeArgs.force !== false, reason },
+          timeoutMs: 120000,
+        });
+      } else if (action === 'check_update') {
+        res = await callDaemon('POST', '/api/v1/control/check-update', {
+          body: { force: safeArgs.force !== false },
+          timeoutMs: 25000,
+        });
+      } else if (action === 'apply_update') {
+        res = await callDaemon('POST', '/api/v1/control/apply-update', {
+          body: {
+            restartAntigravity: safeArgs.restartAntigravity !== false,
+            force: Boolean(safeArgs.force),
+          },
+          timeoutMs: 135000,
         });
       } else {
         return formatToolResult({ ok: false, error: `Invalid control action: ${action}` }, true);

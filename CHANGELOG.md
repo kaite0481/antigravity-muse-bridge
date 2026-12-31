@@ -2,6 +2,16 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.3.2] - 2026-12-31
+
+### Added
+- **In-Dashboard Auto-Update Checker & One-Click Verified Upgrade (`daemon/updater.mjs`, `daemon/server.mjs`, `mcp/mcp-stdio.mjs`, `ui/src/dashboard.ts`, `dashboard/*`, `shared/config.mjs`)**:
+  - Added pure-Node `BridgeUpdater` (`daemon/updater.mjs`) that automatically checks GitHub Releases (`kaite0481/antigravity-muse-bridge`) on startup and every 6 hours (with Windows System Proxy / PAC fallback via PowerShell `.NET` when direct Node `fetch` cannot reach GitHub).
+  - Enforces strict supply-chain verification before running any upgrade: HTTPS GitHub host allowlist, Windows PE header (`MZ`) check, and mandatory **SHA-256 verification** against both the GitHub Release asset `digest` and `SHA256SUMS.txt` (mismatched or unverified binaries are immediately deleted and rejected).
+  - Added a sleek version/update pill right in the top bar of **「Muse 协同大盘」** (and the browser fallback console) showing `vX.Y.Z · 最新` or pulsing **`● 新版 vX.Y.Z · 升级`** when a newer release is available, opening a native `<dialog>` upgrade modal with Markdown release notes, live download/verification progress bar, and an optional **auto-restart Antigravity Desktop** checkbox (`--restart-antigravity`).
+  - Added `POST /api/v1/control/check-update`, `POST /api/v1/control/apply-update`, `updates.autoCheck` config toggle in「系统控制」, and `muse_app_control` actions (`check_update`, `apply_update`, `sync_protocol`).
+  - Improved **「4 节点链路健康度」** to display `Muse 桌面直连 & 旁聊` dynamically when Muse Desktop CDP is active, and expanded automated test coverage to **60/60 passing tests**.
+
 ## [3.3.1] - 2026-12-31
 
 ### Added

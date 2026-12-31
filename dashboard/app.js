@@ -521,6 +521,7 @@ function applyStatus(status) {
     syncBtn.disabled = Boolean(psync.inFlight);
     syncBtn.textContent = psync.inFlight ? '⏳ 正在写入记忆…' : '🧠 一键写入/更新 Muse 记忆';
   }
+  renderWebUpdateUi(status.update, status.version);
   killBtn.textContent = killActive ? '🛑 紧急停止已激活 (点击解除)' : '🛑 紧急停止 (Kill Switch)';
   $('kill-switch-banner').classList.toggle('hidden', !killActive);
 
@@ -1328,6 +1329,63 @@ function bindEvents() {
   });
 
   // Topbar controls
+  const updBtn = $('btn-check-update');
+  const updDlg = $('update-dialog');
+  if (updDlg) {
+    updDlg.addEventListener('close', () => {
+      updDlg.returnValue = '';
+    });
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const outside = (e) => {
+        const r = updDlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      updDlg.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+      updDlg.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e)) updDlg.close(); });
+    }
+  }
+  if (updBtn) {
+    updBtn.addEventListener('click', async () => {
+      const upd = state.status?.update;
+      if (upd?.hasUpdate || ['downloading', 'verifying', 'installing'].includes(upd?.status)) {
+        openWebUpdateDialog();
+        return;
+      }
+      await runWebUpdateCheck();
+    });
+  }
+  const webUpdRecheck = $('btn-web-upd-recheck');
+  if (webUpdRecheck) {
+    webUpdRecheck.addEventListener('click', async () => {
+      await runWebUpdateCheck();
+    });
+  }
+  const webUpdApply = $('btn-web-upd-apply');
+  if (webUpdApply) {
+    webUpdApply.addEventListener('click', async () => {
+      webUpdApply.disabled = true;
+      try {
+        const restartChk = $('web-upd-restart-chk');
+        const restartAntigravity = restartChk ? Boolean(restartChk.checked) : true;
+        const res = await apiFetch('/api/v1/control/apply-update', {
+          method: 'POST',
+          body: { restartAntigravity },
+        });
+        if (res?.ok) {
+          showToast(res.message || '校验通过，正在后台安装升级…', 'ok', 5000);
+        } else {
+          showToast(res?.error || '升级失败', 'err', 5000);
+        }
+        await refreshStatus();
+      } catch (err) {
+        showToast(`升级失败: ${err.message}`, 'err', 5000);
+      } finally {
+        webUpdApply.disabled = false;
+      }
+    });
+  }
+
   $('btn-kill-switch').addEventListener('click', toggleKillSwitch);
   $('btn-abort-current').addEventListener('click', abortCurrentTask);
   $('btn-reset-lock').addEventListener('click', resetLockState);
@@ -1475,6 +1533,127 @@ function bindEvents() {
     state.logs = [];
     renderLogs();
   });
+}
+
+// ---------- Auto-Update UI (Web Dashboard) ----------
+
+function renderWebUpdateUi(upd, daemonVersion) {
+  const btn = $('btn-check-update');
+  const curVer = upd?.currentVersion || daemonVersion || '3.3.2';
+  const st = upd?.status || 'idle';
+  const hasUpdate = Boolean(upd?.hasUpdate && upd?.latestVersion);
+  if (btn) {
+    btn.classList.remove('btn-update-available', 'btn-update-busy');
+    if (st === 'checking') {
+      btn.textContent = '↻ 检查更新…';
+    } else if (st === 'downloading') {
+      btn.classList.add('btn-update-busy');
+      btn.textContent = `⬇ 下载中 ${Math.round(upd?.progress || 0)}%`;
+    } else if (st === 'verifying') {
+      btn.classList.add('btn-update-busy');
+      btn.textContent = '🔒 SHA-256 校验中…';
+    } else if (st === 'installing') {
+      btn.classList.add('btn-update-busy');
+      btn.textContent = '⚙ 正在升级…';
+    } else if (hasUpdate) {
+      btn.classList.add('btn-update-available');
+      btn.textContent = `● 新版 v${upd.latestVersion} · 升级`;
+    } else {
+      btn.textContent = `⬆ v${curVer} · 最新`;
+    }
+    btn.title = upd?.message || '检查 GitHub 最新版本并一键升级';
+  }
+  const dlg = $('update-dialog');
+  if (dlg && dlg.open) {
+    renderWebUpdateDialogContent(upd, curVer);
+  }
+}
+
+function renderWebUpdateDialogContent(upd, fallbackVer = '3.3.2') {
+  const curVer = upd?.currentVersion || fallbackVer;
+  const st = upd?.status || 'idle';
+  const hasUpdate = Boolean(upd?.hasUpdate && upd?.latestVersion);
+  const busy = ['downloading', 'verifying', 'installing'].includes(st);
+  const titleEl = $('web-upd-title');
+  if (titleEl) {
+    titleEl.textContent = hasUpdate ? `⬆ 发现新版本 v${upd.latestVersion}` : `⬆ 当前版本 v${curVer}`;
+  }
+  const body = $('web-upd-body');
+  if (body) {
+    clearNode(body);
+    body.appendChild(
+      el('div', {
+        text: hasUpdate
+          ? `当前版本 v${curVer} → 最新版本 v${upd.latestVersion}${upd.publishedAt ? ` (${upd.publishedAt.slice(0, 10)})` : ''}`
+          : `当前已是最新版本 v${curVer}。`,
+      })
+    );
+    if (upd?.error) {
+      body.appendChild(el('div', { className: 'badge-bad', text: upd.error }));
+    }
+    if (busy) {
+      body.appendChild(el('div', { text: upd?.message || '正在后台升级…' }));
+    }
+    if (hasUpdate) {
+      body.appendChild(
+        el('pre', {
+          className: 'upd-dialog-notes',
+          text: upd.releaseNotes || '请前往 GitHub Release 查看更新内容。',
+        })
+      );
+      const chk = el('input', { type: 'checkbox', id: 'web-upd-restart-chk' });
+      chk.checked = true;
+      chk.disabled = busy;
+      body.appendChild(
+        el('label', { style: 'display:flex;align-items:center;gap:8px;cursor:pointer;' }, [
+          chk,
+          '升级完成后自动重启 Antigravity 桌面端刷新插件（推荐）',
+        ])
+      );
+      body.appendChild(
+        el('div', {
+          style: 'font-size:12px;color:var(--text-muted);',
+          text: '🔒 下载后自动执行 SHA-256 完整性校验，不匹配绝不运行。',
+        })
+      );
+    }
+  }
+  const applyBtn = $('btn-web-upd-apply');
+  if (applyBtn) {
+    applyBtn.classList.toggle('hidden', !hasUpdate);
+    applyBtn.disabled = busy || !upd?.installerAsset;
+  }
+}
+
+function openWebUpdateDialog() {
+  const dlg = $('update-dialog');
+  if (!dlg) return;
+  renderWebUpdateDialogContent(state.status?.update, state.status?.version || '3.3.2');
+  if (!dlg.open) dlg.showModal();
+}
+
+async function runWebUpdateCheck() {
+  const btn = $('btn-check-update');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch('/api/v1/control/check-update', {
+      method: 'POST',
+      body: { force: true },
+    });
+    await refreshStatus();
+    const upd = res?.update || state.status?.update;
+    if (upd?.hasUpdate) {
+      openWebUpdateDialog();
+    } else if (res?.ok === false || upd?.status === 'error') {
+      showToast(`检查更新失败: ${upd?.error || res?.error || '网络异常'}`, 'err', 4000);
+    } else {
+      showToast(`当前已是最新版本 v${upd?.currentVersion || state.status?.version || '3.3.2'}`, 'ok', 2800);
+    }
+  } catch (err) {
+    showToast(`检查更新失败: ${err.message}`, 'err', 4000);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ---------- Boot ----------

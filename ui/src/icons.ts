@@ -88,6 +88,10 @@ export const ICONS = {
     <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/>
     <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
   </svg>`,
+  upgrade: `<svg class="icon-xs" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M8 10.8V5.2m0 0L5.6 7.6M8 5.2l2.4 2.4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`,
 } as const;
 
 export function stepKindIcon(kind?: string): string {

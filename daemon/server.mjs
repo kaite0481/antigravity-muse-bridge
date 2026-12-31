@@ -19,6 +19,7 @@ import { BridgeLogger } from './logger.mjs';
 import { MuseDesktopCdpBridge } from './muse-desktop-cdp.mjs';
 import { ReverseManager } from './reverse-manager.mjs';
 import { BridgeError, StateMachine } from './state-machine.mjs';
+import { BridgeUpdater, readCurrentAppVersion } from './updater.mjs';
 import { ExtensionWsHub } from './ws-hub.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -505,6 +506,8 @@ export async function createBridgeServer({
   enableMuseDesktopCdp = false,
   cdpPort,
   autoProtocolSyncDelayMs = 0,
+  autoUpdateCheckDelayMs = 0,
+  updater: injectedUpdater = null,
 } = {}) {
   const store = createConfigStore(homeDir);
   const config = store.getConfig();
@@ -524,6 +527,21 @@ export async function createBridgeServer({
   let forwardManager;
   let reverseManager;
   let autoSyncTimer = null;
+  let autoUpdateTimer = null;
+  let autoUpdateInterval = null;
+  const appVersion = readCurrentAppVersion();
+  const updater =
+    injectedUpdater ||
+    new BridgeUpdater({
+      currentVersion: appVersion,
+      logsDir: store.paths.logsDir,
+      logger,
+      onChange: () => {
+        if (typeof broadcastSse === 'function') {
+          broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+        }
+      },
+    });
 
   const protocolSyncState = {
     syncedVersion: String(persistedState.syncedProtocolVersion || ''),
@@ -675,6 +693,7 @@ export async function createBridgeServer({
   function buildStatusPayload() {
     const mdCfg = store.getConfig().museDesktop || {};
     return {
+      version: updater.currentVersion || appVersion,
       lockState: stateMachine.lockState,
       killSwitch: stateMachine.killSwitch,
       killSwitchReason: stateMachine.killSwitchReason,
@@ -692,6 +711,7 @@ export async function createBridgeServer({
           },
       activeMuseTransport: wsHub.getActiveTransport(),
       protocolSync: buildProtocolSyncPayload(),
+      update: updater.getState(),
       desktopRelay: wsHub.getDesktopRelayState(),
       activeBackend: activeExecutor.getActiveBackend(),
       agyHealth: { ...cachedAgyHealth },
@@ -1650,6 +1670,40 @@ export async function createBridgeServer({
           sendJson(res, result.ok ? 200 : 409, result);
           return;
         }
+        if (method === 'POST' && pathname === '/api/v1/control/check-update') {
+          const body = await readJsonBody(req);
+          const update = await updater.checkForUpdates({ force: body.force !== false });
+          broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+          sendJson(res, 200, {
+            ok: update.status !== 'error',
+            update,
+            message: update.message,
+            ...(update.error ? { error: update.error } : {}),
+          });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/v1/control/apply-update') {
+          const body = await readJsonBody(req);
+          if (
+            !body.force &&
+            (stateMachine.lockState === 'FORWARD_BUSY' || stateMachine.lockState === 'REVERSE_BUSY')
+          ) {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'BRIDGE_BUSY',
+              error: '当前有任务正在执行，请等待完成或先点击「急停 / 中止」后再升级。',
+              update: updater.getState(),
+            });
+            return;
+          }
+          const result = await updater.applyUpdate({
+            restartAntigravity: body.restartAntigravity !== false,
+            force: Boolean(body.force),
+          });
+          broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+          sendJson(res, result.ok ? 200 : 409, result);
+          return;
+        }
         if (method === 'POST' && pathname === '/api/v1/control/clear-context') {
           reverseManager.clearConversations();
           const closedForward = forwardManager.closeActiveSessions();
@@ -1757,6 +1811,22 @@ export async function createBridgeServer({
       museDesktopBridge.start();
     }
 
+    if (autoUpdateCheckDelayMs > 0 && store.getConfig().updates?.autoCheck !== false) {
+      autoUpdateTimer = setTimeout(() => {
+        autoUpdateTimer = null;
+        if (store.getConfig().updates?.autoCheck === false) return;
+        updater.checkForUpdates({ force: false }).catch(() => {});
+      }, autoUpdateCheckDelayMs);
+      if (typeof autoUpdateTimer.unref === 'function') autoUpdateTimer.unref();
+
+      const intervalMs = Math.max(1, Number(store.getConfig().updates?.checkIntervalHours || 6)) * 3600 * 1000;
+      autoUpdateInterval = setInterval(() => {
+        if (store.getConfig().updates?.autoCheck === false) return;
+        updater.checkForUpdates({ force: false }).catch(() => {});
+      }, intervalMs);
+      if (typeof autoUpdateInterval.unref === 'function') autoUpdateInterval.unref();
+    }
+
     logger.info('system', `Bridge daemon listening on http://${bindHost}:${actualPort}`);
     return {
       host: bindHost,
@@ -1770,6 +1840,14 @@ export async function createBridgeServer({
     if (autoSyncTimer) {
       clearTimeout(autoSyncTimer);
       autoSyncTimer = null;
+    }
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    if (autoUpdateInterval) {
+      clearInterval(autoUpdateInterval);
+      autoUpdateInterval = null;
     }
     for (const res of sseClients) {
       try {
@@ -1815,6 +1893,7 @@ export async function createBridgeServer({
     stop,
     refreshAgyHealth,
     syncProtocolToMuse,
+    updater,
   };
 }
 
@@ -1829,6 +1908,7 @@ if (isMainModule) {
     port: portEnv,
     enableMuseDesktopCdp: true,
     autoProtocolSyncDelayMs: 5000,
+    autoUpdateCheckDelayMs: 4000,
   });
   const info = await instance.start();
   console.log(`[antigravity-muse-bridge] Daemon running at ${info.url}`);

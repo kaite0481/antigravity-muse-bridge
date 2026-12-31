@@ -33,6 +33,7 @@ import {
   type TelemetryDaily7d,
   type TelemetryTimelineItem,
   triggerButtonSpin,
+  type UpdateState,
 } from "./shared.js";
 
 const DASHBOARD_CSS = `
@@ -160,6 +161,68 @@ body { padding: clamp(10px, 2vw, 18px); }
 .dom-body { display: grid; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--fg-border); }
 .dom-hint { margin: 0; font-size: 11.5px; color: var(--fg-muted); line-height: 1.45; }
 
+/* Auto-update pill & native <dialog> modal */
+.upd-btn { gap: 6px; font-weight: 560; }
+.upd-btn-available {
+  border-color: color-mix(in srgb, var(--fg-accent) 46%, var(--fg-border));
+  background: color-mix(in srgb, var(--fg-accent) 13%, var(--fg-surface));
+  color: var(--fg-accent);
+  font-weight: 640;
+}
+.upd-btn-available:hover {
+  background: color-mix(in srgb, var(--fg-accent) 20%, var(--fg-surface));
+}
+.upd-btn-busy {
+  border-color: color-mix(in srgb, var(--fg-ok) 40%, var(--fg-border));
+  color: var(--fg-ok);
+}
+dialog.upd-dialog {
+  padding: 0;
+  border: 1px solid var(--fg-border-strong);
+  border-radius: 16px;
+  background: var(--fg-surface);
+  color: var(--fg-text);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.28);
+  width: min(540px, calc(100vw - 28px));
+  max-height: min(82vh, 640px);
+  margin: auto;
+  overflow: hidden;
+}
+dialog.upd-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.upd-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.upd-dialog::backdrop {
+  background: rgba(12, 14, 20, 0.45);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.upd-dlg-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 14px 16px; border-bottom: 1px solid var(--fg-border);
+}
+.upd-dlg-head h1 { font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; gap: 7px; margin: 0; }
+.upd-dlg-body {
+  padding: 14px 16px; display: grid; gap: 11px; overflow-y: auto; flex: 1; min-height: 0;
+}
+.upd-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; }
+.upd-notes {
+  border: 1px solid var(--fg-border); border-radius: 10px; background: var(--fg-surface-2);
+  padding: 11px 13px; max-height: 220px; overflow-y: auto; font-size: 12.5px; line-height: 1.55;
+}
+.upd-progress-wrap { display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--fg-border); background: var(--fg-surface-2); }
+.upd-progress-track { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--fg-muted) 18%, transparent); overflow: hidden; }
+.upd-progress-bar { height: 100%; border-radius: 999px; background: var(--fg-accent); transition: width 220ms ease; }
+.upd-sha-note { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-muted); }
+.upd-dlg-foot {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  padding: 12px 16px; border-top: 1px solid var(--fg-border); background: var(--fg-surface-soft);
+}
+
 @container (max-width: 760px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bento, .chat-split, .ctrl-grid, .form-row-2 { grid-template-columns: 1fr; }
@@ -171,7 +234,7 @@ style.textContent = DASHBOARD_CSS;
 document.head.append(style);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "Muse 协同大盘", version: "2.0.0" }, {});
+const app = new App({ name: "Muse 协同大盘", version: "3.3.2" }, {});
 
 type TabId = "overview" | "chat" | "timeline" | "controls";
 type TimelineFilter = "all" | "forward" | "reverse" | "error";
@@ -192,6 +255,11 @@ let configFormInitialized = false;
 let selectorsFormInitialized = false;
 let domDetailsOpen = false;
 let cleanMode = true;
+let updateCheckInFlight = false;
+let updateApplyInFlight = false;
+let updateRestartAntigravity = true;
+let upgradingToVersion: string | null = null;
+let lastNotifiedUpdateVersion = "";
 
 const SILVIA_PROMPT_TEMPLATE = `【系统协作协议：本机 Antigravity 远程代理】
 你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 AGY-Bridge 旁聊生效）。
@@ -251,6 +319,9 @@ function mountShell(): void {
             <span class="pill" id="dash-backend-pill">agy-cli</span>
           </div>
           <div class="controls">
+            <button type="button" class="btn btn-subtle upd-btn" id="dash-update-btn" title="${escapeHtml(t("updateRecheck"))}">
+              ${ICONS.upgrade}<span>v—</span>
+            </button>
             <button type="button" class="btn btn-subtle" id="dash-auto-btn" aria-pressed="${autoRefresh}">
               <span class="dot ${autoRefresh ? "dot-pulse" : ""}" style="color:${autoRefresh ? "var(--fg-ok)" : "var(--fg-subtle)"}"></span>
               <span>${escapeHtml(autoRefresh ? t("autoOn") : t("autoOff"))}</span>
@@ -436,7 +507,8 @@ function mountShell(): void {
               <label class="check-row"><input type="checkbox" id="dcfg-allowMuseModeOverride" /><span>${escapeHtml(t("cfgAllowMuseModeOverride"))}</span></label>
               <label class="check-row"><input type="checkbox" id="dcfg-silentStatusPush" /><span>${escapeHtml(t("cfgSilentStatusPush"))}</span></label>
               <label class="check-row"><input type="checkbox" id="dcfg-cleanChatMode" /><span>${escapeHtml(t("cfgCleanChatMode"))}</span></label>
-              <label class="field-label">${escapeHtml(t("cfgDefaultCwd"))}<input class="field-input mono" id="dcfg-defaultCwd" placeholder="F:\\my-project" /></label>
+              <label class="check-row"><input type="checkbox" id="dcfg-autoCheckUpdates" /><span>${escapeHtml(t("cfgAutoCheckUpdates"))}</span></label>
+              <label class="field-label">${escapeHtml(t("cfgDefaultCwd"))}<input class="field-input mono" id="dcfg-defaultCwd" placeholder="D:\\Projects\\my-app" /></label>
               <label class="field-label">${escapeHtml(t("cfgAllowedWorkspaces"))}<textarea class="field-textarea mono" rows="3" id="dcfg-allowedWorkspaces"></textarea></label>
             </div>
           </article>
@@ -472,8 +544,44 @@ function mountShell(): void {
           </details>
         </div>
       </section>
+
+      <dialog id="dash-update-dialog" class="upd-dialog" closedby="any" aria-labelledby="upd-dlg-title">
+        <div class="upd-dlg-head">
+          <h1 id="upd-dlg-title">${ICONS.upgrade}<span>${escapeHtml(t("updateModalTitleLatest", { ver: "—" }))}</span></h1>
+          <form method="dialog"><button type="submit" value="cancel" class="btn btn-subtle btn-xs" aria-label="${escapeHtml(t("updateClose"))}">✕</button></form>
+        </div>
+        <div class="upd-dlg-body" id="upd-dlg-body"></div>
+        <div class="upd-dlg-foot">
+          <button type="button" class="btn btn-xs" id="upd-dlg-recheck">${ICONS.refresh}<span>${escapeHtml(t("updateRecheck"))}</span></button>
+          <div class="controls">
+            <form method="dialog"><button type="submit" value="cancel" class="btn" autofocus>${escapeHtml(t("updateClose"))}</button></form>
+            <button type="button" class="btn btn-primary" id="upd-dlg-apply" hidden>${ICONS.upgrade}<span>${escapeHtml(t("updateUpgradeNow"))}</span></button>
+          </div>
+        </div>
+      </dialog>
     </div>
   `;
+
+  const updDialog = document.getElementById("dash-update-dialog") as HTMLDialogElement | null;
+  if (updDialog) {
+    updDialog.addEventListener("close", () => {
+      updDialog.returnValue = "";
+    });
+    // Modern Web Guidance light-dismiss fallback when `closedby` is unsupported
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e: PointerEvent) => {
+        const r = updDialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      updDialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e);
+      });
+      updDialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e)) updDialog.close();
+      });
+    }
+  }
 
   const canvas = document.getElementById("dash-orb-canvas") as HTMLCanvasElement | null;
   if (canvas) {
@@ -537,6 +645,8 @@ function renderAll(force = false): void {
     backendPill.className = `pill ${status.activeBackend === "desktop" ? "pill-ok" : "pill-mono"}`;
     backendPill.textContent = status.activeBackend || "agy-cli";
   }
+
+  renderUpdateUi(status.update, status.version);
 
   // Overview KPIs
   const kpiEl = document.getElementById("ov-kpis");
@@ -639,13 +749,14 @@ function renderAll(force = false): void {
   const healthEl = document.getElementById("ov-health");
   if (healthEl) {
     const sideName = ext.sideChatName || status.config?.boundSideChat || "AGY-Bridge";
+    const museNodeLabel = ext.transport === "muse-desktop-cdp" ? t("nodeMuseDesktop") : t("nodeExtension");
     healthEl.innerHTML = `
       <div class="health-node">
         <span>${escapeHtml(t("nodeDaemon"))}</span>
-        <span class="pill pill-ok"><span class="dot"></span>${escapeHtml(t("online"))}</span>
+        <span class="pill pill-ok"><span class="dot"></span>${escapeHtml(t("online"))}${status.version ? ` (v${escapeHtml(status.version)})` : ""}</span>
       </div>
       <div class="health-node">
-        <span>${escapeHtml(t("nodeExtension"))} (${escapeHtml(sideName)})</span>
+        <span>${escapeHtml(museNodeLabel)} (${escapeHtml(sideName)})</span>
         <span class="pill ${ext.connected && ext.sideChatMatched ? "pill-ok" : ext.connected ? "pill-run" : "pill-err"}">
           <span class="dot"></span>${escapeHtml(ext.connected ? `${ext.sideChatMatched ? t("matched") : t("unmatched")} · ${ext.calibrated ? t("calibrated") : t("uncalibrated")}` : t("offline"))}
         </span>
@@ -731,11 +842,171 @@ function populateConfigForm(cfg: BridgeConfig): void {
   setChk("dcfg-allowMuseModeOverride", Boolean(cfg.reverse?.allowMuseModeOverride));
   setChk("dcfg-silentStatusPush", cfg.reverse?.silentStatusPush !== false);
   setChk("dcfg-cleanChatMode", cfg.ui?.cleanChatMode !== false);
+  setChk("dcfg-autoCheckUpdates", cfg.updates?.autoCheck !== false);
   setVal("dcfg-defaultCwd", cfg.reverse?.defaultCwd || "");
   setVal(
     "dcfg-allowedWorkspaces",
     Array.isArray(cfg.reverse?.allowedWorkspaces) ? cfg.reverse.allowedWorkspaces.join("\n") : "",
   );
+}
+
+function renderUpdateUi(upd?: UpdateState, daemonVersion?: string): void {
+  const curVer = upd?.currentVersion || daemonVersion || "3.3.2";
+  const st = upd?.status || "idle";
+  const hasUpdate = Boolean(upd?.hasUpdate && upd?.latestVersion);
+  const busy = st === "downloading" || st === "verifying" || st === "installing";
+
+  if (upgradingToVersion && curVer === upgradingToVersion && !busy) {
+    const finishedVer = upgradingToVersion;
+    upgradingToVersion = null;
+    showToast(t("updateUpgradedToast", { ver: finishedVer }));
+  }
+  if (hasUpdate && upd?.latestVersion && upd.latestVersion !== lastNotifiedUpdateVersion && !busy) {
+    lastNotifiedUpdateVersion = upd.latestVersion;
+  }
+
+  const btn = document.getElementById("dash-update-btn") as HTMLButtonElement | null;
+  if (btn) {
+    btn.classList.remove("upd-btn-available", "upd-btn-busy");
+    if (st === "checking" || updateCheckInFlight) {
+      btn.innerHTML = `${ICONS.refresh}<span>${escapeHtml(t("updateChecking"))}</span>`;
+      btn.title = t("updateChecking");
+    } else if (st === "downloading") {
+      btn.classList.add("upd-btn-busy");
+      btn.innerHTML = `<span class="dot dot-pulse" style="color:var(--fg-ok)"></span><span>${escapeHtml(t("updateDownloading", { pct: Math.round(upd?.progress || 0) }))}</span>`;
+      btn.title = upd?.message || t("updateDownloading", { pct: Math.round(upd?.progress || 0) });
+    } else if (st === "verifying") {
+      btn.classList.add("upd-btn-busy");
+      btn.innerHTML = `<span class="dot dot-pulse" style="color:var(--fg-ok)"></span><span>${escapeHtml(t("updateVerifying"))}</span>`;
+      btn.title = upd?.message || t("updateVerifying");
+    } else if (st === "installing") {
+      btn.classList.add("upd-btn-busy");
+      btn.innerHTML = `<span class="dot dot-pulse" style="color:var(--fg-ok)"></span><span>${escapeHtml(t("updateInstalling"))}</span>`;
+      btn.title = upd?.message || t("updateInstalling");
+    } else if (hasUpdate && upd?.latestVersion) {
+      btn.classList.add("upd-btn-available");
+      btn.innerHTML = `<span class="dot dot-pulse" style="color:var(--fg-accent)"></span><span>${escapeHtml(t("updateAvailable", { ver: upd.latestVersion }))}</span>`;
+      btn.title = upd.message || t("updateAvailable", { ver: upd.latestVersion });
+    } else if (st === "error") {
+      btn.innerHTML = `${ICONS.upgrade}<span>${escapeHtml(t("updateError", { ver: curVer }))}</span>`;
+      btn.title = upd?.error || upd?.message || t("updateRecheck");
+    } else {
+      btn.innerHTML = `${ICONS.upgrade}<span>${escapeHtml(t("updateUpToDate", { ver: curVer }))}</span>`;
+      btn.title = upd?.message || t("updateUpToDate", { ver: curVer });
+    }
+  }
+
+  const dialog = document.getElementById("dash-update-dialog") as HTMLDialogElement | null;
+  if (dialog && dialog.open) {
+    renderUpdateDialogContent(upd, curVer);
+  }
+}
+
+function renderUpdateDialogContent(upd?: UpdateState, fallbackVer = "3.3.2"): void {
+  const curVer = upd?.currentVersion || fallbackVer;
+  const st = upd?.status || "idle";
+  const hasUpdate = Boolean(upd?.hasUpdate && upd?.latestVersion);
+  const busy = st === "downloading" || st === "verifying" || st === "installing" || updateApplyInFlight;
+
+  const titleEl = document.getElementById("upd-dlg-title");
+  if (titleEl) {
+    const titleText = hasUpdate && upd?.latestVersion
+      ? t("updateModalTitle", { ver: upd.latestVersion })
+      : t("updateModalTitleLatest", { ver: curVer });
+    titleEl.innerHTML = `${ICONS.upgrade}<span>${escapeHtml(titleText)}</span>`;
+  }
+
+  const bodyEl = document.getElementById("upd-dlg-body");
+  if (bodyEl) {
+    const sizeText = upd?.installerAsset?.size
+      ? `${(upd.installerAsset.size / (1024 * 1024)).toFixed(2)} MiB`
+      : "";
+    const pubDate = upd?.publishedAt ? upd.publishedAt.slice(0, 10) : "";
+    const notesHtml = upd?.releaseNotes
+      ? renderLightMarkdown(upd.releaseNotes)
+      : `<div class="muted">${escapeHtml(t("updateNoNotes"))}</div>`;
+
+    bodyEl.innerHTML = `
+      <div class="upd-meta-row">
+        <span class="pill ${hasUpdate ? "pill-run" : "pill-ok"}">${escapeHtml(
+          hasUpdate && upd?.latestVersion
+            ? t("updateModalMeta", { cur: curVer, latest: upd.latestVersion })
+            : t("updateUpToDate", { ver: curVer }),
+        )}</span>
+        ${sizeText ? `<span class="pill pill-mono">${escapeHtml(sizeText)}</span>` : ""}
+        ${pubDate ? `<span class="pill pill-mono">${escapeHtml(pubDate)}</span>` : ""}
+      </div>
+      ${!hasUpdate && st !== "error" ? `<p class="dom-hint">${escapeHtml(t("updateModalLatestHint"))}</p>` : ""}
+      ${st === "error" && upd?.error ? `<div class="offline-banner">${escapeHtml(upd.error)}</div>` : ""}
+      ${busy ? `
+        <div class="upd-progress-wrap">
+          <div style="font-size:12px;font-weight:600;">${escapeHtml(upd?.message || t("updateInstalling"))}</div>
+          <div class="upd-progress-track"><div class="upd-progress-bar" style="width:${Math.max(8, Math.min(100, Number(upd?.progress || 15)))}%"></div></div>
+        </div>
+      ` : ""}
+      ${hasUpdate ? `
+        <div class="field-label">${escapeHtml(t("updateNotesTitle"))}</div>
+        <div class="upd-notes md-body">${notesHtml}</div>
+        <label class="check-row">
+          <input type="checkbox" id="upd-dlg-restart-chk" ${updateRestartAntigravity ? "checked" : ""} ${busy ? "disabled" : ""} />
+          <span>${escapeHtml(t("updateRestartAgyLabel"))}</span>
+        </label>
+        <div class="upd-sha-note">${ICONS.shield}<span>${escapeHtml(t("updateShaNote"))}</span></div>
+      ` : ""}
+    `;
+    const chk = document.getElementById("upd-dlg-restart-chk") as HTMLInputElement | null;
+    if (chk) {
+      chk.addEventListener("change", () => {
+        updateRestartAntigravity = chk.checked;
+      });
+    }
+  }
+
+  const applyBtn = document.getElementById("upd-dlg-apply") as HTMLButtonElement | null;
+  if (applyBtn) {
+    applyBtn.hidden = !hasUpdate;
+    applyBtn.disabled = busy || !upd?.installerAsset;
+  }
+  const recheckBtn = document.getElementById("upd-dlg-recheck") as HTMLButtonElement | null;
+  if (recheckBtn) {
+    recheckBtn.disabled = busy || updateCheckInFlight;
+  }
+}
+
+function openUpdateDialog(): void {
+  const dialog = document.getElementById("dash-update-dialog") as HTMLDialogElement | null;
+  if (!dialog) return;
+  renderUpdateDialogContent(snapshot?.status?.update, snapshot?.status?.version || "3.3.2");
+  if (!dialog.open) dialog.showModal();
+}
+
+async function runUpdateCheck({ openModalOnAvailable = true, toastIfUpToDate = true } = {}): Promise<void> {
+  if (updateCheckInFlight) return;
+  updateCheckInFlight = true;
+  renderUpdateUi(snapshot?.status?.update, snapshot?.status?.version);
+  try {
+    const res = await app.callServerTool({ name: "muse_app_control", arguments: { action: "check_update", force: true } });
+    const data = extractStructuredPayload<{ ok?: boolean; update?: UpdateState; error?: string }>(res);
+    const upd = data?.update;
+    if (upd && snapshot?.status) {
+      snapshot.status.update = upd;
+    }
+    renderUpdateUi(upd, snapshot?.status?.version);
+    if (upd?.hasUpdate && upd.latestVersion) {
+      if (openModalOnAvailable) {
+        openUpdateDialog();
+      } else {
+        showToast(t("updateFoundToast", { ver: upd.latestVersion }));
+      }
+    } else if (upd?.status === "error" || data?.ok === false) {
+      showToast(t("updateFailedToast", { err: upd?.error || data?.error || "Network error" }), true);
+    } else if (toastIfUpToDate) {
+      showToast(t("updateUpToDateToast", { ver: upd?.currentVersion || snapshot?.status?.version || "3.3.2" }));
+    }
+  } finally {
+    updateCheckInFlight = false;
+    await pollSnapshot(true);
+  }
 }
 
 function renderTimelineAndLogs(): void {
@@ -886,6 +1157,49 @@ root.addEventListener("click", async (event) => {
     return;
   }
 
+  if (button.id === "dash-update-btn") {
+    const upd = snapshot?.status?.update;
+    if (upd?.hasUpdate || upd?.status === "downloading" || upd?.status === "verifying" || upd?.status === "installing") {
+      openUpdateDialog();
+    } else {
+      triggerButtonSpin(button);
+      await runUpdateCheck({ openModalOnAvailable: true, toastIfUpToDate: true });
+    }
+    return;
+  }
+  if (button.id === "upd-dlg-recheck") {
+    triggerButtonSpin(button);
+    await runUpdateCheck({ openModalOnAvailable: true, toastIfUpToDate: true });
+    return;
+  }
+  if (button.id === "upd-dlg-apply") {
+    if (updateApplyInFlight) return;
+    updateApplyInFlight = true;
+    const updBefore = snapshot?.status?.update;
+    upgradingToVersion = updBefore?.latestVersion || null;
+    renderUpdateDialogContent(updBefore, snapshot?.status?.version || "3.3.2");
+    try {
+      const res = await app.callServerTool({
+        name: "muse_app_control",
+        arguments: { action: "apply_update", restartAntigravity: updateRestartAntigravity },
+      });
+      const data = extractStructuredPayload<{ ok?: boolean; message?: string; error?: string; update?: UpdateState }>(res);
+      if (data?.update && snapshot?.status) {
+        snapshot.status.update = data.update;
+      }
+      if (res.isError || data?.ok === false) {
+        upgradingToVersion = null;
+        showToast(t("updateFailedToast", { err: data?.error || "Upgrade failed" }), true);
+      } else {
+        showToast(data?.message || t("updateInstalling"));
+      }
+      renderUpdateUi(snapshot?.status?.update, snapshot?.status?.version);
+    } finally {
+      updateApplyInFlight = false;
+      await pollSnapshot(true);
+    }
+    return;
+  }
   if (button.id === "dash-auto-btn") {
     autoRefresh = !autoRefresh;
     mountShell();
@@ -1068,6 +1382,9 @@ root.addEventListener("click", async (event) => {
       },
       ui: {
         cleanChatMode: getChk("dcfg-cleanChatMode"),
+      },
+      updates: {
+        autoCheck: getChk("dcfg-autoCheckUpdates"),
       },
     };
     button.disabled = true;
