@@ -1300,6 +1300,43 @@
     return partialMatch;
   }
 
+  function findNewSideChatButton(doc) {
+    if (!doc) return null;
+    const direct = safeQuery(doc, '[data-testid="hatch-chat-compose"]');
+    if (direct && isVisibleElement(direct)) return direct;
+    const candidates = safeQueryAll(doc, 'button, [role="button"]');
+    for (const btn of candidates) {
+      if (!btn || !isVisibleElement(btn)) continue;
+      const aria = `${safeAttr(btn, 'aria-label')} ${safeAttr(btn, 'title')}`.trim();
+      if (/^(?:新旁聊|新建旁聊|new side\s*chat|create side\s*chat)$/i.test(aria)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function findActiveSideChatRow(doc) {
+    if (!doc) return null;
+    const rows = safeQueryAll(doc, '[data-testid="hatch-thread-row"]');
+    for (const row of rows) {
+      if (!row || !isVisibleElement(row)) continue;
+      if (safeAttr(row, 'aria-current').toLowerCase() === 'page') {
+        const label = cleanSideChatName(getTextExcludingSrOnly(row) || row.textContent || '');
+        if (!MAIN_CHAT_LABEL_RE.test(label)) return row;
+      }
+    }
+    for (const row of rows) {
+      if (!row || !isVisibleElement(row)) continue;
+      const label = cleanSideChatName(getTextExcludingSrOnly(row) || row.textContent || '');
+      if (label && !MAIN_CHAT_LABEL_RE.test(label)) return row;
+    }
+    return null;
+  }
+
+  function hasSideChatInSidebar(doc, targetName) {
+    return Boolean(findSideChatRow(doc, targetName));
+  }
+
   function switchToSideChat(doc, targetName) {
     const name = String(targetName || '').trim();
     const row = findSideChatRow(doc, name);
@@ -1326,6 +1363,9 @@
     detectSideChatState,
     detectBusyState,
     findSideChatRow,
+    findNewSideChatButton,
+    findActiveSideChatRow,
+    hasSideChatInSidebar,
     switchToSideChat,
     inspectDomStructure,
     setInputValueReactSafe,

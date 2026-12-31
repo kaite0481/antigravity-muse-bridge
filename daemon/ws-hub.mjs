@@ -99,6 +99,8 @@ export class ExtensionWsHub extends EventEmitter {
       title: null,
       sideChatName: null,
       sideChatMatched: false,
+      hasBoundSideChatInSidebar: false,
+      canCreateSideChat: false,
       calibrated: false,
       busy: false,
       lastSeenAt: null,
@@ -372,6 +374,12 @@ export class ExtensionWsHub extends EventEmitter {
     if (payload.title !== undefined) next.title = payload.title;
     if (payload.sideChatName !== undefined) next.sideChatName = payload.sideChatName;
     if (payload.sideChatMatched !== undefined) next.sideChatMatched = Boolean(payload.sideChatMatched);
+    if (payload.hasBoundSideChatInSidebar !== undefined) {
+      next.hasBoundSideChatInSidebar = Boolean(payload.hasBoundSideChatInSidebar);
+    }
+    if (payload.canCreateSideChat !== undefined) {
+      next.canCreateSideChat = Boolean(payload.canCreateSideChat);
+    }
     if (payload.calibrated !== undefined) next.calibrated = Boolean(payload.calibrated);
     if (payload.busy !== undefined) next.busy = Boolean(payload.busy);
     this[stateKey] = next;
@@ -542,6 +550,14 @@ export class ExtensionWsHub extends EventEmitter {
 
       case 'ext.abort_bridge':
         this.emit('abort_bridge', { transport: source, reason: payload?.reason || 'Floating pill stop' });
+        break;
+
+      case 'ext.sync_protocol':
+        this.emit('sync_protocol', {
+          transport: source,
+          force: payload?.force !== false,
+          reason: payload?.reason || 'Floating capsule sync',
+        });
         break;
 
       case 'ext.update_ui_config': {

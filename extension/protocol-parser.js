@@ -12,7 +12,8 @@
   const DEFAULT_SLASH_PREFIX = '/agy';
   const CONTROL_ACTIONS = new Set([
     'status', 'inspect', 'monitor', 'trace', 'audit',
-    'stop', 'abort', 'cancel', 'reset', 'help', 'cwd', 'new'
+    'stop', 'abort', 'cancel', 'reset', 'help', 'cwd', 'new',
+    'sync', 'sync-protocol', 'sync_protocol'
   ]);
   const VALID_MODES = new Set(['plan', 'accept-edits', 'auto']);
 
@@ -312,6 +313,9 @@
     if (firstLower === 'help' && !remainderAfterFirst) {
       return { kind: 'control', controlAction: 'help', raw: norm };
     }
+    if ((firstLower === 'sync' || firstLower === 'sync-protocol' || firstLower === 'sync_protocol') && !remainderAfterFirst) {
+      return { kind: 'control', controlAction: 'sync', raw: norm };
+    }
     if (firstLower === 'cwd') {
       const cleanCwd = remainderAfterFirst.replace(/^["']|["']$/g, '').trim();
       const out = { kind: 'control', controlAction: 'cwd', raw: norm };
@@ -418,7 +422,9 @@
             ? 'stop'
             : rawAction === 'monitor' || rawAction === 'trace' || rawAction === 'audit'
               ? 'inspect'
-              : rawAction;
+              : rawAction === 'sync-protocol' || rawAction === 'sync_protocol'
+                ? 'sync'
+                : rawAction;
         const ctrl = {
           kind: 'control',
           id: typeof parsed.id === 'string' ? parsed.id.trim() : undefined,

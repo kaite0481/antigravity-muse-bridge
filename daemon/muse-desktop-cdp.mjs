@@ -720,6 +720,12 @@ export class MuseDesktopCdpBridge extends EventEmitter {
         );
         break;
 
+      case 'content.sync_protocol':
+        this.wsHub.handleCdpEnvelope(
+          createEnvelope('ext.sync_protocol', message.payload || {})
+        );
+        break;
+
       case 'content.update_ui_config':
         this.wsHub.handleCdpEnvelope(
           createEnvelope('ext.update_ui_config', message.payload || {})

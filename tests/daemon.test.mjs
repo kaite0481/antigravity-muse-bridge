@@ -7,10 +7,13 @@ import { afterEach, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { createBridgeServer } from '../daemon/server.mjs';
 import {
+  buildMuseMemoryBootstrapPrompt,
   chunkReplyText,
   createEnvelope,
   DAEMON_CMDS,
+  detectRemoteOptionsHint,
   hashContent,
+  MUSE_PROTOCOL_VERSION,
   parseSlashCommand,
   WS_TYPES,
 } from '../shared/protocol.mjs';
@@ -1935,7 +1938,7 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
       assert.equal(daemon.reverseManager.getConversationsMap()['AGY-Bridge']?.id, 'sticky-conv-1');
       assert.equal(daemon.reverseManager.getActiveCwdForSideChat('AGY-Bridge'), wsAlpha);
 
-      // 6. Next normal task (even with different mode!) STILL reuses sticky-conv-1 AND appends [真实执行审计]!
+      // 6. Next normal task (even with different mode!) STILL reuses sticky-conv-1 AND appends compact 1-line [审计 ...] by default!
       injected.length = 0;
       ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
         source: 'extension_muse',
@@ -1948,7 +1951,77 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
       await waitForCondition(() => injected.some((m) => m.includes('DONE:sticky-conv-1:确认只读结果')));
       assert.equal(dispatches.length, 2);
       assert.equal(dispatches[1].conversationId, 'sticky-conv-1', 'Must strictly reuse sticky-conv-1 across stop/cwd/mode!');
-      assert.ok(injected.some((m) => m.includes('[真实执行审计 · transcript.jsonl 底层核验]')));
+      assert.ok(injected.some((m) => m.includes('[审计 sticky-c · IDLE ·') && m.includes('2工具/1命令/0改文件]')));
+      assert.equal(
+        injected.some((m) => m.includes('[真实执行审计 · transcript.jsonl 底层核验]')),
+        false,
+        'Clean read-only task should use 1-line compact audit by default'
+      );
+
+      // 6b. Instant bypass forwarding for waiting_question & waiting_approval + auto-expand audit on modified files + Chinese folder aliases!
+      const wsDownloads = path.join(homeDir, 'Downloads');
+      fs.mkdirSync(wsDownloads, { recursive: true });
+      await httpReq(daemon.url, 'PUT', '/api/v1/config', {
+        headers: authHeaders,
+        body: { reverse: { allowedWorkspaces: [wsAlpha, wsBeta, wsDownloads] } },
+      });
+      injected.length = 0;
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_user',
+        triggerMessageId: 'user:cwd-cn-downloads',
+        sideChatName: 'AGY-Bridge',
+        rawText: '/agy cwd 下载文件夹',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('已切换当前工作目录为') && m.includes('Downloads')));
+      assert.equal(daemon.reverseManager.getActiveCwdForSideChat('AGY-Bridge'), wsDownloads);
+
+      // Trigger a running task that emits waiting_question + waiting_approval, then finishes with modified file
+      injected.length = 0;
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_muse',
+        triggerMessageId: 'muse:hold-question-1',
+        sideChatName: 'AGY-Bridge',
+        command: { kind: 'muse_cmd', action: 'run', prompt: 'HOLD_RUNNING interactive choice', mode: 'auto' },
+        prompt: 'HOLD_RUNNING interactive choice',
+      });
+      await waitForCondition(() => dispatches.length === 3 && activeTaskId);
+      relay.send(WS_TYPES.RELAY_TASK_PROGRESS, {
+        taskId: activeTaskId,
+        conversationId: 'sticky-conv-1',
+        type: 'waiting_question',
+        summary: '❓ Antigravity 正在等待你的选择：\n1. A. 红色方案\n2. B. 蓝色方案',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('A. 红色方案') && m.includes('B. 蓝色方案')));
+
+      relay.send(WS_TYPES.RELAY_TASK_PROGRESS, {
+        taskId: activeTaskId,
+        conversationId: 'sticky-conv-1',
+        type: 'waiting_approval',
+        summary: '🔔 审批/等待提醒：Antigravity 在工具 run_command 已停留 25s',
+      });
+      await waitForCondition(() => injected.some((m) => m.includes('审批/等待提醒')));
+
+      relay.send(WS_TYPES.RELAY_TASK_COMPLETE, {
+        taskId: activeTaskId,
+        ok: true,
+        status: 'completed',
+        output: 'MODIFIED_DONE',
+        conversationId: 'sticky-conv-1',
+        runState: 'RUN_STATE_IDLE',
+        audit: {
+          totalToolCalls: 2,
+          totalCommandsRun: 0,
+          filesReadCount: 1,
+          filesTouched: ['src/demo.js'],
+          commandsRun: [],
+          recentActions: [],
+        },
+        otherRunningConversations: [],
+        durationMs: 1500,
+      });
+      await waitForCondition(() =>
+        injected.some((m) => m.includes('MODIFIED_DONE') && m.includes('[真实执行审计 · transcript.jsonl 底层核验]') && m.includes('src/demo.js'))
+      );
 
       // 7. ONLY explicit `/agy new` clears the binding and opens a brand-new conversation!
       injected.length = 0;
@@ -1958,14 +2031,266 @@ describe('Bridge Daemon: V2.0 Desktop Relay, Telemetry & #58 Guardrails (#62/#63
         sideChatName: 'AGY-Bridge',
         rawText: '/agy new 全新独立任务',
       });
-      await waitForCondition(() => dispatches.length === 3);
-      assert.equal(dispatches[2].newConversation, true);
-      assert.equal(dispatches[2].conversationId, undefined);
-      await waitForCondition(() => injected.some((m) => m.includes('DONE:sticky-conv-3:全新独立任务')));
+      await waitForCondition(() => dispatches.length === 4);
+      assert.equal(dispatches[3].newConversation, true);
+      assert.equal(dispatches[3].conversationId, undefined);
+      await waitForCondition(() => injected.some((m) => m.includes('DONE:sticky-conv-4:全新独立任务')));
     } finally {
       await relay.close();
       await ext.close();
       await daemon.stop();
+    }
+  });
+});
+
+describe('Bridge Daemon: Muse Memory Protocol Auto-Sync & Real-Time Option Micro-Hints (v3.3.1)', () => {
+  it('auto-syncs compact protocol to Muse memory on fresh connect, persists syncedProtocolVersion, supports /agy sync & REST endpoint, and appends option hints only when choices appear', async () => {
+    const promptText = buildMuseMemoryBootstrapPrompt({
+      boundSideChat: 'AGY-Bridge',
+      allowedWorkspaces: ['D:\\Projects\\MyApp', 'C:\\Users\\Demo\\Downloads'],
+    });
+    assert.match(promptText, new RegExp(`Antigravity Bridge 协议 v${MUSE_PROTOCOL_VERSION.replace(/\./g, '\\.')}`));
+    assert.match(promptText, /记忆/);
+    assert.match(promptText, /严禁改动你的「人设」/);
+    assert.match(promptText, /其他（自定义输入）/);
+    assert.match(promptText, /逐题弹卡片/);
+
+    assert.equal(detectRemoteOptionsHint('任务已完成，共读取 2 个文件。'), '');
+    assert.match(
+      detectRemoteOptionsHint('请选择方案：\n- A. 红色\n- B. 蓝色\n- C. 绿色\n- 其他（自定义输入）'),
+      /\[Muse呈现提示:.*其他（自定义输入）/
+    );
+    assert.match(
+      detectRemoteOptionsHint(
+        '问题 1/5：配色\n- A. 蓝\n- B. 红\n问题 2/5：字号\n- A. 小\n- B. 大\n问题 5/5：格式\n- A. MD\n- B. PDF'
+      ),
+      /\[Muse呈现提示: 共5题.*1\/5→5\/5/
+    );
+
+    assert.equal(parseSlashCommand('/agy sync').command, 'sync');
+    assert.equal(parseSlashCommand('/agy sync-protocol').command, 'sync');
+
+    const homeDir = makeTempHome();
+    const sentForwardTasks = [];
+    const injectedMsgs = [];
+
+    const daemon = await createBridgeServer({
+      homeDir,
+      port: 0,
+      pingIntervalMs: 0,
+      autoProtocolSyncDelayMs: 60,
+      executor: createFakeExecutor(async (opts) => ({
+        ok: true,
+        status: 'completed',
+        output: opts.prompt.includes('CHOICE')
+          ? '请选择颜色：\n- A. 冰川蓝\n- B. 极光紫\n- C. 琥珀金\n- D. 翡翠绿\n- E. 玫瑰粉\n- 其他（自定义输入）'
+          : '普通纯文本回复，没有任何选项。',
+        conversationId: 'conv-hint-1',
+        exitCode: 0,
+        durationMs: 25,
+      })),
+    });
+    await daemon.start();
+    const authHeaders = { Authorization: `Bearer ${daemon.token}` };
+    await httpReq(daemon.url, 'PUT', '/api/v1/config', {
+      headers: authHeaders,
+      body: { forward: { sendCooldownMs: 0 } },
+    });
+    const ext = await connectMockExtension(daemon.port, daemon.token);
+    await ext.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+
+    ext.onMessage((msg) => {
+      if (msg.type !== WS_TYPES.DAEMON_CMD) return;
+      const { cmd, args } = msg.payload;
+      if (cmd === DAEMON_CMDS.SEND_TASK) {
+        const text = String(args?.text || '');
+        sentForwardTasks.push(text);
+        ext.send(WS_TYPES.EXT_RESPONSE, { replyTo: msg.id, ok: true, data: { accepted: true } });
+        setTimeout(() => {
+          ext.send(WS_TYPES.EXT_TASK_COMPLETE, {
+            taskId: args.taskId,
+            done: true,
+            reason: 'sentinel',
+            content: '已写入记忆小节 Antigravity Bridge 协议 v3.3.1，未触碰人设。',
+            codeBlocks: [],
+            quickReplies: [],
+            elapsedMs: 30,
+            messageId: `muse_sync_${sentForwardTasks.length}`,
+          });
+        }, 20);
+      } else if (cmd === DAEMON_CMDS.INJECT_MESSAGE) {
+        injectedMsgs.push(String(args?.text || ''));
+        ext.send(WS_TYPES.EXT_RESPONSE, { replyTo: msg.id, ok: true, data: { injected: true } });
+      }
+    });
+
+    try {
+      // Connect calibrated AGY-Bridge side chat -> triggers automatic 1-time memory bootstrap!
+      ext.send(WS_TYPES.EXT_HELLO, {
+        extensionId: 'ext-sync-test',
+        tabId: 77,
+        url: 'https://muse.ai/thread/test',
+        title: 'Hatch',
+        sideChatName: 'AGY-Bridge',
+        sideChatMatched: true,
+        calibrated: true,
+        busy: false,
+      });
+
+      await waitForCondition(() => sentForwardTasks.length === 1, 3000);
+      assert.match(sentForwardTasks[0], /Antigravity Bridge 协议写入\/更新指令/);
+
+      // Wait until syncedProtocolVersion persists & status shows upToDate: true
+      await waitForCondition(async () => {
+        const st = await httpReq(daemon.url, 'GET', '/api/v1/status', { headers: authHeaders });
+        return st.json?.protocolSync?.upToDate === true;
+      }, 3000);
+
+      // Non-forced sync returns already_synced without re-sending to Muse
+      const noopRes = await httpReq(daemon.url, 'POST', '/api/v1/control/sync-protocol', {
+        headers: authHeaders,
+        body: { force: false },
+      });
+      assert.equal(noopRes.status, 200);
+      assert.equal(noopRes.json.status, 'already_synced');
+      assert.equal(sentForwardTasks.length, 1);
+
+      // Explicit `/agy sync` forces a clean refresh into Muse memory
+      ext.send(WS_TYPES.EXT_REVERSE_TRIGGER, {
+        source: 'extension_user',
+        triggerMessageId: 'user:slash-sync-1',
+        sideChatName: 'AGY-Bridge',
+        rawText: '/agy sync',
+      });
+      await waitForCondition(() => sentForwardTasks.length === 2, 3000);
+
+      // Reverse task WITH choices gets 1-line [Muse呈现提示], plain task does NOT
+      injectedMsgs.length = 0;
+      const dChoice = await httpReq(daemon.url, 'POST', '/api/v1/reverse/dispatch', {
+        headers: authHeaders,
+        body: { source: 'extension_muse', prompt: 'CHOICE test', injectReply: true },
+      });
+      assert.equal(dChoice.status, 200);
+      await waitForCondition(() =>
+        injectedMsgs.some((m) => m.includes('E. 玫瑰粉') && m.includes('[Muse呈现提示:'))
+      );
+
+      injectedMsgs.length = 0;
+      const dPlain = await httpReq(daemon.url, 'POST', '/api/v1/reverse/dispatch', {
+        headers: authHeaders,
+        body: { source: 'extension_muse', prompt: 'PLAIN test', injectReply: true },
+      });
+      assert.equal(dPlain.status, 200);
+      await waitForCondition(() => injectedMsgs.some((m) => m.includes('普通纯文本回复')));
+      assert.equal(
+        injectedMsgs.some((m) => m.includes('[Muse呈现提示:')),
+        false,
+        'Plain reply without choices must not append option hint'
+      );
+    } finally {
+      await ext.close();
+      await daemon.stop();
+    }
+  });
+
+  it('auto-creates AGY-Bridge side chat on brand-new install when missing in sidebar, and NEVER duplicates when it already exists', async () => {
+    const homeDir = makeTempHome();
+    const ensureCalls = [];
+    const daemon = await createBridgeServer({
+      homeDir,
+      port: 0,
+      pingIntervalMs: 0,
+      autoProtocolSyncDelayMs: 60,
+      executor: createFakeExecutor(async () => ({ ok: true, status: 'completed', output: 'ok', exitCode: 0 })),
+    });
+    await daemon.start();
+    const authHeaders = { Authorization: `Bearer ${daemon.token}` };
+    const ext = await connectMockExtension(daemon.port, daemon.token);
+    await ext.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+
+    ext.onMessage((msg) => {
+      if (msg.type !== WS_TYPES.DAEMON_CMD) return;
+      if (msg.payload.cmd === DAEMON_CMDS.ENSURE_SIDE_CHAT) {
+        ensureCalls.push(msg.payload.args);
+        ext.send(WS_TYPES.EXT_RESPONSE, {
+          replyTo: msg.id,
+          ok: true,
+          data: {
+            status: 'created',
+            created: true,
+            renamed: true,
+            threadPath: '/thread/auto-created-001',
+            sideChatName: 'AGY-Bridge',
+            bootstrapped: true,
+          },
+        });
+      }
+    });
+
+    try {
+      // Brand-new user on 主聊天 with NO AGY-Bridge in sidebar and visible '+' button -> auto-creates & syncs!
+      ext.send(WS_TYPES.EXT_HELLO, {
+        extensionId: 'ext-fresh-install',
+        tabId: 88,
+        url: 'https://muse.ai/',
+        title: 'Hatch',
+        sideChatName: '主聊天',
+        sideChatMatched: false,
+        hasBoundSideChatInSidebar: false,
+        canCreateSideChat: true,
+        calibrated: true,
+        busy: false,
+      });
+
+      await waitForCondition(() => ensureCalls.length === 1, 3000);
+      assert.equal(ensureCalls[0].target, 'AGY-Bridge');
+      assert.match(ensureCalls[0].bootstrapPrompt, /Antigravity Bridge 协议写入\/更新指令/);
+
+      await waitForCondition(async () => {
+        const st = await httpReq(daemon.url, 'GET', '/api/v1/status', { headers: authHeaders });
+        return st.json?.protocolSync?.upToDate === true;
+      }, 3000);
+    } finally {
+      await ext.close();
+      await daemon.stop();
+    }
+
+    // Existing user chatting in 主聊天 who ALREADY has AGY-Bridge in sidebar -> must NEVER auto-create or interrupt!
+    const homeDir2 = makeTempHome();
+    const ensureCalls2 = [];
+    const daemon2 = await createBridgeServer({
+      homeDir: homeDir2,
+      port: 0,
+      pingIntervalMs: 0,
+      autoProtocolSyncDelayMs: 60,
+      executor: createFakeExecutor(async () => ({ ok: true, status: 'completed', output: 'ok', exitCode: 0 })),
+    });
+    await daemon2.start();
+    const ext2 = await connectMockExtension(daemon2.port, daemon2.token);
+    await ext2.waitFor((m) => m.type === WS_TYPES.DAEMON_WELCOME);
+    ext2.onMessage((msg) => {
+      if (msg.type === WS_TYPES.DAEMON_CMD && msg.payload.cmd === DAEMON_CMDS.ENSURE_SIDE_CHAT) {
+        ensureCalls2.push(msg.payload.args);
+      }
+    });
+    try {
+      ext2.send(WS_TYPES.EXT_HELLO, {
+        extensionId: 'ext-existing-main',
+        tabId: 89,
+        url: 'https://muse.ai/',
+        title: 'Hatch',
+        sideChatName: '主聊天',
+        sideChatMatched: false,
+        hasBoundSideChatInSidebar: true,
+        canCreateSideChat: true,
+        calibrated: true,
+        busy: false,
+      });
+      await new Promise((r) => setTimeout(r, 220));
+      assert.equal(ensureCalls2.length, 0, 'Must never auto-create or interrupt main chat when AGY-Bridge already exists');
+    } finally {
+      await ext2.close();
+      await daemon2.stop();
     }
   });
 });

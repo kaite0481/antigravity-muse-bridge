@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 export const BRIDGE_VERSION = '1.0.0';
+export const MUSE_PROTOCOL_VERSION = '3.3.1';
 
 export const PREFIXES = Object.freeze({
   TASK: '[AGY-TASK',
@@ -63,6 +64,7 @@ export const DAEMON_CMDS = Object.freeze({
   INJECT_MESSAGE: 'inject_message',
   UPDATE_SELECTORS: 'update_selectors',
   START_PICKER: 'start_picker',
+  ENSURE_SIDE_CHAT: 'ensure_side_chat',
 });
 
 export const SSE_EVENTS = Object.freeze({
@@ -262,11 +264,20 @@ export function parseSlashCommand(rawText, slashPrefix = '/agy') {
       firstToken === 'stop' ||
       firstToken === 'reset' ||
       firstToken === 'help' ||
-      firstToken === 'inspect')
+      firstToken === 'inspect' ||
+      firstToken === 'sync')
   ) {
     return {
       matched: true,
       command: firstToken,
+      prompt: '',
+      newConversation: false,
+    };
+  }
+  if (!afterFirst && (firstToken === 'sync-protocol' || firstToken === 'sync_protocol')) {
+    return {
+      matched: true,
+      command: 'sync',
       prompt: '',
       newConversation: false,
     };
@@ -384,6 +395,76 @@ export function parseAgyCmdBlock(rawText) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Builds the canonical compact Muse Memory bootstrap prompt (~700 chars) so Muse
+ * persists Antigravity Bridge rules into its own `记忆` file (strictly preserving
+ * all other user memories and NEVER touching `人设`).
+ */
+export function buildMuseMemoryBootstrapPrompt({
+  boundSideChat = 'AGY-Bridge',
+  allowedWorkspaces = [],
+} = {}) {
+  const sideChat = String(boundSideChat || 'AGY-Bridge').trim() || 'AGY-Bridge';
+  const dirs = Array.isArray(allowedWorkspaces)
+    ? allowedWorkspaces.map((d) => String(d || '').trim()).filter(Boolean)
+    : [];
+  const dirLine =
+    dirs.length > 0 ? `（当前白名单示例：${dirs.slice(0, 4).join(' / ')}）` : '';
+
+  return [
+    `【Antigravity Bridge 协议写入/更新指令 · v${MUSE_PROTOCOL_VERSION}】`,
+    `请使用你内置的记忆保存工具，在你的「记忆」文件中新增或完整替换独立小节「Antigravity Bridge 协议 v${MUSE_PROTOCOL_VERSION}」（若记忆中已有旧版 Antigravity Bridge 协议条目请一并替换更新；严禁改动你的「人设」及用户的其他个人记忆）。写入完成后仅简短回复一句确认即可，本次不要输出 agy-cmd 代码块。`,
+    '',
+    `需永久记住的规则（仅在旁聊「${sideChat}」生效，主聊天绝不触发）：`,
+    '1. 派发格式：用户用自然语言指挥本机 Antigravity 时，输出单个封闭的 ```agy-cmd``` JSON 块：{"action":"run","prompt":"...","mode":"auto"}；可用 action 含 run / inspect / cwd / stop / new / status / reset / sync。若用户消息以 /agy 开头或系统发来 [AGY-STATUS] 进度，请勿重复输出 agy-cmd。',
+    '2. 单会话与插话纠偏：桥接永久锁定同一 Antigravity 对话。任务运行中若用户追问或纠偏，严禁发 stop+reset，直接发 {"action":"run","prompt":"..."} 实时插话注入；仅当用户明确说“新开对话”时才传 "newConversation":true 或 {"action":"new"}。',
+    `3. 目录切换：支持中文目录别名（如 "下载文件夹"/"下载"、"桌面"、"反重力"）${dirLine}，通过 {"action":"cwd","cwd":"..."} 或 run 的 "cwd" 字段切换（不开新对话）。用户未点名换目录时，run 中请省略 "cwd" 字段以沿用当前目录，切勿硬编码写死旧目录。`,
+    '4. 诚实急停与透明审计：调用 stop 后以系统 [AGY-STATUS] 返回的真实 RUN_STATE 为准，未见 RUN_STATE_IDLE 严禁谎报已停；随时可用 {"action":"inspect"} 核验真实轨迹，汇报结果时交叉核对 [AGY-RESULT] 末尾的 [审计 ...] 信息。',
+    '5. 远程选项、自定义输入与多题向导：收到 Antigravity 选项或 [AGY-STATUS] ❓ 时，把全部选项完整转成原生可点击按钮（5 个以上绝不截断），且末尾必加按钮「其他（自定义输入）」。用户点「其他（自定义输入）」时绝不把字面文本发给反重力，应先提示用户输入真实内容再发回同一会话；用户直接打字也直接发回。若一次收到多组独立问题（如问题 1/5~5/5），先简短告知总题数及支持一次答全（如 1A 2B 3自定义:xxx），同时逐题弹卡片（1/N→N/N），未答完前绝不提前发残缺 agy-cmd，全答完后一次性汇总发回同一会话。收到 🔔 审批提醒时立刻如实转告用户，严禁伪造审批。',
+  ].join('\n');
+}
+
+/**
+ * Detects whether an Antigravity reply contains interactive choice(s) / multi-question set,
+ * returning a crisp 1-line just-in-time rendering hint for Muse (zero reliance on long-term memory).
+ */
+export function detectRemoteOptionsHint(outputText) {
+  const text = String(outputText || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+
+  // Detect multi-question sets such as `问题 1/5` .. `问题 5/5`, `问题 1：` + `问题 2：`, or `Q1:` + `Q2:`
+  const slashMatches = Array.from(text.matchAll(/问题\s*(\d+)\s*[/／]\s*(\d+)/g));
+  let multiCount = 0;
+  if (slashMatches.length >= 2) {
+    const declaredTotals = slashMatches.map((m) => Number(m[2])).filter((n) => Number.isFinite(n) && n >= 2 && n <= 20);
+    const distinctIdx = new Set(slashMatches.map((m) => m[1])).size;
+    multiCount = Math.max(distinctIdx, declaredTotals.length > 0 ? Math.max(...declaredTotals) : 0);
+  } else {
+    const numberedQs = new Set(
+      Array.from(text.matchAll(/(?:^|\n)\s*(?:\*\*)?(?:问题\s*(\d+)|Q(\d+))\s*[：:.]/gi)).map((m) => m[1] || m[2]),
+    );
+    if (numberedQs.size >= 2) multiCount = numberedQs.size;
+  }
+
+  const lines = text.split('\n');
+  const letteredOptions = lines.filter((l) => /^\s*(?:[-*•]\s*)?(?:\*\*)?[A-Ha-h][.、)）](?:\*\*)?\s+\S/.test(l));
+  const numberedOptions = lines.filter((l) => /^\s*(?:[-*•]\s*)?(?:\*\*)?[1-9][0-6]?[.、)）](?:\*\*)?\s+\S/.test(l));
+  const hasChoiceCue =
+    /(?:请选择|选一个|选项|方案选择|回复选项|其他（自定义输入）|自定义回答|等待你的?回复|等待选择)/i.test(text);
+
+  if (multiCount >= 2 && (letteredOptions.length >= 4 || numberedOptions.length >= 4 || hasChoiceCue)) {
+    return `[Muse呈现提示: 共${multiCount}题，请逐题弹原生选项卡片(1/${multiCount}→${multiCount}/${multiCount}，每卡完整保留全部选项且末尾必加「其他（自定义输入）」)，未答完勿提前发agy-cmd，全答完或主人一次答全后再统一发回同一会话]`;
+  }
+
+  const hasSingleOptions =
+    letteredOptions.length >= 2 || (hasChoiceCue && numberedOptions.length >= 2);
+  if (hasSingleOptions) {
+    return '[Muse呈现提示: 请将全部选项完整转成原生可点选项卡片(不截断)，末尾必加「其他（自定义输入）」按钮；若主人点自定义请引导其打字后再发回同一会话]';
+  }
+
+  return '';
 }
 
 const SENSITIVE_KEY_RE = /(token|authorization|password|cookie|secret|apikey|api_key)/i;

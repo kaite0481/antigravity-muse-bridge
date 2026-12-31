@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20%C2%B7%20Edge%20%C2%B7%20Antigravity-0078D4?style=flat-square&logo=windows" alt="Platform" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D%2022%20LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/Release-v3.3.0-6366F1?style=flat-square" alt="Release v3.3.0" />
+    <img src="https://img.shields.io/badge/Release-v3.3.1-6366F1?style=flat-square" alt="Release v3.3.1" />
     <img src="https://img.shields.io/badge/UI-SEP--1865%20MCP%20Apps-EC4899?style=flat-square" alt="SEP-1865 MCP Apps" />
     <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License MIT" />
   </p>
@@ -27,6 +27,7 @@
 | **🖥️ Muse 桌面版 CDP 直连（v3.0 · 零 Edge）** | 直接通过官方 WebView2 策略端口 `127.0.0.1:9229` 连入 **Meta Muse Windows 桌面端 (`Muse.Root.exe`)**，彻底弃用 Edge 与扩展手动加载！支持自动切换 `AGY-Bridge` 旁聊、双通道主备自动切换与防重复触发；桌面端关闭时可无缝回退至 Edge MV3 扩展。 |
 | **✨ 纯净对话模式 & 3D 欧泊陶瓷裂开胶囊（v3.2.0）** | 在 Meta Muse 桌面端/网页端自动对人类隐藏 `agy-cmd` 代码块、`[AGY-STATUS]`、`[AGY-RESULT]` 大段技术返回（底层仍完整保留供 Muse 理解与防回声），并用可自由拖拽吸边的 **「梦幻欧泊瓷釉 × 珍珠瓷白」3D 光追活体裂开胶囊**（闭合态轻呼吸/扫光/3D 好奇微张/吞咽弹跳，展开时 `+15° / -15°` 两段式优雅掰开并架起 **柔和 6 层全息极光能量桥 + 居中磨砂状态栏 + 清爽报告卡片**，尊重 `prefers-reduced-motion`）展示实时进度与一键控制；守护进程默认 `silentStatusPush: true` 源头静默中间刷屏气泡，连带净化手机端！ |
 | **🧠 智能单会话锁定、实时插话纠偏与全透明审计（v3.3.0）** | **永久锁定同一 Antigravity 对话**（页面刷新、`stop`、`reset`、切换工作目录或 `plan/auto` 模式均不开新对话；仅显式 `/agy new` 或 `newConversation: true` 才新开）；**运行中实时插话纠偏（Mid-run Steer）**直接经 `agentapi` 注入正在执行的对话，不再被拒收；支持通过 Muse 按文件夹短名或路径切换白名单目录（`/agy cwd`）；**诚实软急停**注入高优先级急停指令并轮询 `GetConversation` 核验真实 `RUN_STATE`（绝不谎报已停，且严格隔离非 `[Muse]` 开发对话）；新增 `/agy inspect` 与 `GET /api/v1/reverse/inspect`，并将基于 `transcript.jsonl` 提取的 `[真实执行审计]` 自动附于每次 `[AGY-RESULT]`，让 Muse 实时看清反重力的真实命令、退出码与文件改动！ |
+| **🎯 新机零配置自动建旁聊、写永久记忆 & 远程多选项交互（v3.3.1）** | **全新用户装完即用**：首次连接 Muse 自动点击新建旁聊、自动重命名为 **`AGY-Bridge`**，并自动将精简协议写入 Muse 永久 **「记忆」**（独立小节，严禁改动 **「人设」** 与个人记忆，支持 `/agy sync`、胶囊与大盘一键重同步）；**远程选项交互升级**：支持单题 5+ 选项不截断、多题逐题向导（`问题 1/N → N/N` + 一句答全）、桌面端卡片底部内嵌自定义输入框 & 手机端 `其他（自定义输入）` 按钮，以及桌面原生弹窗/权限等待实时提醒；**1 行极简审计**（只读干净任务仅附 1 行紧凑审计，改文件/报错时自动展开完整核验）与 **中文目录别名**（如「下载文件夹」「桌面」「文档」）；安装器新增 **安装完成后一键自动重启 Antigravity 桌面端**，彻底杜绝热更新插件后的侧边栏点不开问题！ |
 
 ---
 
@@ -95,9 +96,9 @@ flowchart LR
 
 前往本仓库右侧 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-installer.exe`**（可与同页面 `SHA256SUMS.txt` 校验哈希）并直接双击运行：
 
-1. **一键安装核心服务**：点击 **「🚀 一键安装 / 升级修复」**，会自动检测/通过 `winget` 安装 Node.js `>= 22 LTS`、部署 Antigravity 原生插件（自动执行 `agy.exe plugin validate --strict`）、配置开机静默自启、拉起后台守护进程并写入免密配对文件 `extension/local-pair.json`（**随时重新运行该 `.exe` 即可一键彻底卸载**，可选保留或清除配置与 Token）。
-2. **启用 Muse 桌面版直连（推荐 · 零 Edge）**：点击 **「🖥️ 启用 Muse 桌面直连」**，确认 1 次 Windows 管理员 (UAC) 授权即可为 `Muse.Root.exe` 单独写入 WebView2 本地调试策略（`HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments\Muse.Root.exe = --remote-debugging-port=9229`，不影响其他应用；随时可用 `scripts\disable-muse-desktop-cdp.ps1` 一键回滚）并重启 Muse 桌面版，状态卡变绿即 **彻底告别 Edge 浏览器与扩展加载**！
-   - **支持无头 CLI 自动化参数**：`--version`、`--status`（JSON）、`--install`（`--install-dir` / `--skip-autostart` / `--no-browser` / `--no-auto-node` / `--enable-desktop-cdp` / `--disable-desktop-cdp` / `--cdp-port` / `--quiet` / `--log-file`）、`--uninstall`（`--purge-data`）、`--self-test-gui`。
+1. **一键安装核心服务**：点击 **「🚀 一键安装 / 升级修复」**，会自动检测/通过 `winget` 安装 Node.js `>= 22 LTS`、部署 Antigravity 原生插件（自动执行 `agy.exe plugin validate --strict`）、配置开机静默自启、拉起后台守护进程并写入免密配对文件 `extension/local-pair.json`；若检测到 Antigravity 桌面端正在运行，安装完成后会提示一键自动重启 Antigravity 以刷新插件绑定（**随时重新运行该 `.exe` 即可一键彻底卸载**，可选保留或清除配置与 Token）。
+2. **启用 Muse 桌面版直连（推荐 · 零 Edge · 全自动建旁聊与写记忆）**：点击 **「🖥️ 启用 Muse 桌面直连」**，确认 1 次 Windows 管理员 (UAC) 授权即可为 `Muse.Root.exe` 单独写入 WebView2 本地调试策略（`HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments\Muse.Root.exe = --remote-debugging-port=9229`，不影响其他应用；随时可用 `scripts\disable-muse-desktop-cdp.ps1` 一键回滚）并重启 Muse 桌面版。状态卡变绿后，**连上即自动创建并重命名 `AGY-Bridge` 旁聊、自动将 v3.3.1 协作协议写入 Muse 永久「记忆」（不动「人设」）**，彻底告别 Edge 浏览器、手动建旁聊与手动粘协议！
+   - **支持无头 CLI 自动化参数**：`--version`、`--status`（JSON）、`--install`（`--install-dir` / `--skip-autostart` / `--no-browser` / `--no-auto-node` / `--enable-desktop-cdp` / `--disable-desktop-cdp` / `--cdp-port` / `--restart-antigravity` / `--quiet` / `--log-file`）、`--uninstall`（`--purge-data`）、`--self-test-gui`。
    - **使用卡巴斯基或严格端点防毒软件？** 未签名的开源 C# 安装程序可能触发启发式误报——请直接跳过 `.exe`，改用下方 **选项 B（零二进制脚本）**！
 3. **（可选热备）Edge MV3 扩展**：若暂未安装 Muse 桌面版，可点击 **「🌐 备选：Edge 扩展」**，在 Edge `edge://extensions` 开启开发人员模式 → 加载解压缩的扩展 → `Ctrl+V` 粘贴路径并回车，即可自动亮起绿色 **`ON`** 角标（与桌面直连同时在线时自动降为热备，防重复触发）。
 
@@ -114,7 +115,7 @@ irm https://raw.githubusercontent.com/kaite0481/antigravity-muse-bridge/main/scr
 
 **方式 B2 — 下载便携 ZIP 双击部署（纯鼠标 · 零命令行）**：
 
-1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.3.0-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
+1. 前往 **[Releases](../../releases)** 下载 **`antigravity-muse-bridge-v3.3.1-win-portable.zip`** 并解压到任意目录（例如 `D:\Tools\antigravity-muse-bridge`）。
 2. **双击根目录的 `一键部署到新电脑.bat`**（自动装 Node 22+、装插件、启服务、生成 `local-pair.json`、复制 `extension` 路径并打开 Edge）。
 3. **如需启用 Muse 桌面版直连（零 Edge）**：在独立终端运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\enable-muse-desktop-cdp.ps1`（会弹 1 次 UAC 授权，自动重启并校验 `127.0.0.1:9229`）。
 
@@ -162,31 +163,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-new-pc.ps1
 ## 💬 日常指令与 Muse 自然语言协议
 
 ### 1. 手机端 / 电脑网页端直接指令（在 `AGY-Bridge` 旁聊发送）
-- `/agy <任务描述>`（或中文直连 `/agy计算4545/8787`）：立即唤醒电脑 Antigravity 执行
+- `/agy <任务描述>`（或中文直连 `/agy计算4545/8787`）：立即唤醒电脑 Antigravity 执行；运行中再发会直接实时插话纠偏到同一对话
 - `/agy new <任务描述>`：强制开启一条全新的可见对话
-- `/agy cwd="D:\Projects\app" mode=plan <任务>`：指定白名单内工作目录与只读计划模式
-- `/agy status` / `/agy stop` / `/agy reset`：秒查状态 / 紧急中止 / 重置锁与会话上下文
+- `/agy cwd 下载文件夹` / `/agy cwd="D:\Projects\app"`：切换工作目录（支持中文目录别名如 `下载`/`桌面`/`文档` 或文件夹短名，不开新对话）
+- `/agy inspect`：实时透视 Antigravity 桌面端真实 `RUN_STATE` 与 `transcript.jsonl` 工具执行轨迹
+- `/agy sync`：手动将最新 `v3.3.1` 协作协议同步/刷新写入 Muse 的永久「记忆」（不动「人设」）
+- `/agy status` / `/agy stop` / `/agy reset`：秒查状态 / 诚实软急停+真状态核验 / 重置锁（保留当前会话上下文）
 
-### 2. 发给 Muse 一次开启「自然语言远程派活」
-在「Muse 协同大盘 → 双模型对话」可一键复制，也可直接把下面这段发给 `AGY-Bridge` 里的 Muse 一次：
+### 2. Muse 永久「记忆」协议同步（v3.3.1 起自动完成 · 也可手动触发）
+从 **v3.3.1** 开始，新用户连接 Muse 后桥接会**自动新建并重命名 `AGY-Bridge` 旁聊，并将协作协议自动写入 Muse 的「记忆」独立小节（不触碰「人设」）**。如需手动刷新，只需在旁聊发送 `/agy sync` 或点击 3D 胶囊/大盘里的 **「同步协议到记忆」** 按钮；也可以直接把下方模板手动发给 Muse：
 
 ```text
-【系统协作协议：本机 Antigravity 远程代理】
-你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 `AGY-Bridge` 旁聊生效）。
-当我在手机上用自然语言让你“检查电脑项目 / 改代码 / 跑测试 / 看文件”时，请不要自己编造本机文件结果，而是直接输出一个标准 `agy-cmd` JSON 代码块来唤醒本机 Antigravity 执行：
+【系统协作协议：本机 Antigravity 远程代理（v3.3.1 · 请写入你的「记忆」）】
+请把以下精简规则保存到你「记忆」文件的独立小节「Antigravity Bridge 协议 v3.3.1」（替换旧版协议，严禁改动你的「人设」和其他个人记忆），仅在当前 `AGY-Bridge` 旁聊生效：
 
-```agy-cmd
-{
-  "action": "run",
-  "prompt": "具体清晰地描述要让电脑上 Antigravity 执行的任务",
-  "mode": "auto"
-}
-```
-
-规则：
-1. 每次只输出一个封闭的 ```agy-cmd``` 代码块，等系统自动回传 `[AGY-STATUS]` 与 `[AGY-RESULT]` 后再向我汇报结果。
-2. 如果我发的消息本身以 `/agy` 开头，说明本地桥接已直接接管，你无需再重复输出 `agy-cmd`。
-3. 严禁把 `[AGY-TASK`、`[AGY-STATUS`、`[AGY-RESULT`、`[AGY-ERR` 开头的消息再次转成 `agy-cmd`，避免死循环。
+当用户让你控制本机 Antigravity（查/改代码、跑命令、看项目）时，输出单个封闭的 ```agy-cmd``` JSON 代码块：
+- run：{"action":"run","prompt":"...","mode":"auto"}（默认锁在同一对话；运行中可实时插话纠偏；仅用户明确说开新对话才加 "newConversation":true；未点名换目录时省略 "cwd" 沿用当前目录）
+- cwd / inspect / stop / new：对应切换目录（支持“下载文件夹/桌面/文档”等别名）、透视真实执行状态、软急停核验、显式新开对话
+- 远程多选项与自定义输入：收到选项或 `[AGY-STATUS] ❓` 时把全部选项（含 5+ 选项）转成原生可点击按钮并在末尾附「其他（自定义输入）」；点该按钮时先请用户输入真实内容再发回同一会话；多组独立问题（如问题 1/5~5/5）先告知总题数及支持一次答全，同时逐题弹卡片汇总回传
+- 防循环：用户发 `/agy` 开头时不要重复输出 `agy-cmd`；严禁把 `[AGY-TASK`/`[AGY-STATUS`/`[AGY-RESULT`/`[AGY-ERR` 回传再转成 `agy-cmd`
 ```
 
 ---
@@ -205,7 +200,7 @@ antigravity-muse-bridge/
 ├── dashboard/               # 轻量级备用本地 Web 控制台 (http://127.0.0.1:18790/)
 ├── installer/               # 独立 Windows GUI/CLI 安装器 C# 源码与清单 (asInvoker + Per-Monitor V2 DPI)
 ├── scripts/                 # enable/disable-muse-desktop-cdp.ps1、build-installer.ps1、1 行在线安装、工具箱与体检脚本
-├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（51 项测试 + GitHub Actions CI）
+├── tests/                   # 全量自动化单元/集成/回归/CDP 测试套件（59 项测试 + GitHub Actions CI）
 ├── assets/                  # 高清 Logo、脱敏界面预览图与微信打赏二维码
 ├── 一键部署到新电脑.bat       # 双击全自动安装（自动装 Node 22 / 插件 / 自启 / 免密配对 / 复制扩展路径 / 开 Edge）
 ├── 管理工具箱.bat             # 双击打开 1~9 中文交互菜单（加工作区 / 体检 / 启停 / 复制 Token / 卸载）

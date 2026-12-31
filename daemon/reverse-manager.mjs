@@ -4,6 +4,7 @@ import { resolveAllowedWorkspace, validateWorkspacePath } from '../shared/config
 import {
   chunkReplyText,
   DAEMON_CMDS,
+  detectRemoteOptionsHint,
   formatErrorMessage,
   formatStatusMessage,
   generateId,
@@ -18,7 +19,8 @@ function normalizeControlAction(val) {
   const s = val.toLowerCase().trim();
   if (s === 'abort' || s === 'cancel') return 'stop';
   if (s === 'monitor' || s === 'trace' || s === 'audit') return 'inspect';
-  if (s === 'status' || s === 'stop' || s === 'reset' || s === 'help' || s === 'inspect' || s === 'cwd' || s === 'new') {
+  if (s === 'sync-protocol' || s === 'sync_protocol') return 'sync';
+  if (s === 'status' || s === 'stop' || s === 'reset' || s === 'help' || s === 'inspect' || s === 'cwd' || s === 'new' || s === 'sync') {
     return s;
   }
   return null;
@@ -40,20 +42,45 @@ function formatWorkspaceChoices(allowedWorkspaces = [], activeCwd = '') {
 
 function formatAuditBlockForMuse(
   audit,
-  { conversationId = null, runState = 'RUN_STATE_IDLE', durationMs = 0, cwd = '', otherRunningConversations = [] } = {}
+  {
+    conversationId = null,
+    runState = 'RUN_STATE_IDLE',
+    durationMs = 0,
+    cwd = '',
+    otherRunningConversations = [],
+    compact = true,
+  } = {}
 ) {
   const shortId = conversationId ? String(conversationId).slice(0, 8) : '-';
   const secs = durationMs > 0 ? `${Math.round(durationMs / 1000)}s` : '-';
   const a = audit || {};
+  const touched = Array.isArray(a.filesTouched) ? a.filesTouched : [];
+  const cmds = Array.isArray(a.commandsRun) ? a.commandsRun : [];
+  const failedCmds = cmds.filter((c) => typeof c.exitCode === 'number' && c.exitCode !== 0);
+  const others = Array.isArray(otherRunningConversations) ? otherRunningConversations : [];
+  const stateShort = String(runState || 'RUN_STATE_IDLE').replace(/^RUN_STATE_/, '');
+
+  const shouldExpand =
+    !compact ||
+    touched.length > 0 ||
+    failedCmds.length > 0 ||
+    others.length > 0 ||
+    stateShort !== 'IDLE';
+
+  if (!shouldExpand) {
+    const cwdBase = cwd ? path.basename(path.resolve(cwd)) || cwd : '';
+    return `[审计 ${shortId} · ${stateShort} · ${secs}${cwdBase ? ` · ${cwdBase}` : ''} · ${a.totalToolCalls || 0}工具/${a.totalCommandsRun || 0}命令/0改文件]`;
+  }
+
   const lines = [
     '---',
     '[真实执行审计 · transcript.jsonl 底层核验]',
     `- 会话: ${shortId} | 桌面真实状态: ${runState} | 耗时: ${secs}${cwd ? ` | 工作目录: ${cwd}` : ''}`,
-    `- 工具调用: 共 ${a.totalToolCalls || 0} 次（命令 ${a.totalCommandsRun || 0} 次 · 读取 ${a.filesReadCount || 0} 次 · 写入/修改 ${(a.filesTouched || []).length} 个文件）`,
+    `- 工具调用: 共 ${a.totalToolCalls || 0} 次（命令 ${a.totalCommandsRun || 0} 次 · 读取 ${a.filesReadCount || 0} 次 · 写入/修改 ${touched.length} 个文件）`,
   ];
 
-  if (Array.isArray(a.commandsRun) && a.commandsRun.length > 0) {
-    const cmdList = a.commandsRun
+  if (cmds.length > 0) {
+    const cmdList = cmds
       .slice(-5)
       .map((c) => {
         const exitStr = typeof c.exitCode === 'number' ? `exit=${c.exitCode}` : c.status || 'ran';
@@ -65,20 +92,20 @@ function formatAuditBlockForMuse(
     lines.push('- 实际执行命令: 无（未运行终端/系统命令）');
   }
 
-  if (Array.isArray(a.filesTouched) && a.filesTouched.length > 0) {
-    lines.push(`- 实际修改/写入文件: ${a.filesTouched.slice(0, 8).join(', ')}`);
+  if (touched.length > 0) {
+    lines.push(`- 实际修改/写入文件: ${touched.slice(0, 8).join(', ')}`);
   } else {
     lines.push('- 实际修改/写入文件: 无（只读，未改动任何文件）');
   }
 
-  if (Array.isArray(otherRunningConversations) && otherRunningConversations.length > 0) {
-    const others = otherRunningConversations
+  if (others.length > 0) {
+    const otherStr = others
       .map(
         (c) =>
           `${String(c.conversationId || c.shortId || '').slice(0, 8)}「${String(c.title || c.summary || '未命名').slice(0, 28)}」(${c.runState}${c.lastAction ? `, 最近: ${String(c.lastAction).slice(0, 48)}` : ''})`
       )
       .join('；');
-    lines.push(`- ⚠️ 警告：检测到桌面端另有 ${otherRunningConversations.length} 个 [Muse] 对话仍在后台运行: ${others}`);
+    lines.push(`- ⚠️ 警告：检测到桌面端另有 ${others.length} 个 [Muse] 对话仍在后台运行: ${otherStr}`);
   }
 
   return lines.join('\n');
@@ -170,6 +197,7 @@ export class ReverseManager extends EventEmitter {
     initialConversations = {},
     onControlAbort = null,
     onControlReset = null,
+    onSyncProtocol = null,
     onStopForward = null,
     getStatusSummary = null,
     onPersist = null,
@@ -184,6 +212,7 @@ export class ReverseManager extends EventEmitter {
     this.logger = logger;
     this.onControlAbort = onControlAbort;
     this.onControlReset = onControlReset;
+    this.onSyncProtocol = onSyncProtocol;
     this.onStopForward = onStopForward;
     this.getStatusSummary = getStatusSummary;
     this.onPersist = onPersist;
@@ -503,7 +532,7 @@ export class ReverseManager extends EventEmitter {
     }
 
     // Immediate control commands bypass direction lock & killSwitch!
-    if (['status', 'inspect', 'stop', 'reset', 'help', 'cwd', 'new'].includes(normalized.command)) {
+    if (['status', 'inspect', 'stop', 'reset', 'help', 'cwd', 'new', 'sync'].includes(normalized.command)) {
       return this._executeControlCommand(normalized.command, {
         injectReply: true,
         sideChatName: normalized.sideChatName,
@@ -697,6 +726,23 @@ export class ReverseManager extends EventEmitter {
           `Stopped active task(s). ${preservedNote}`
         );
       }
+    } else if (command === 'sync') {
+      if (typeof this.onSyncProtocol !== 'function') {
+        replyText = formatErrorMessage('当前守护进程未启用 Muse 记忆同步接口。');
+      } else {
+        const syncRes = await this.onSyncProtocol({ force: true, reason: 'slash_sync' });
+        if (syncRes?.ok) {
+          this.logger.info('reverse', 'Executed control command "/agy sync" (synced to Muse memory)');
+          return {
+            ok: true,
+            status: 'control_executed',
+            command,
+            message: syncRes.message || '已写入 Muse 永久记忆。',
+            protocolSync: syncRes.protocolSync || null,
+          };
+        }
+        replyText = formatErrorMessage(syncRes?.error || syncRes?.message || '同步协议到 Muse 记忆失败。');
+      }
     } else if (command === 'reset') {
       // NEVER wipe lastConversationBySideChat on reset! Only clear killSwitch & ABORTED lock.
       if (typeof this.onControlReset === 'function') {
@@ -711,7 +757,7 @@ export class ReverseManager extends EventEmitter {
       );
     } else {
       replyText = formatStatusMessage(
-        'Commands: /agy <prompt>（运行中自动插话纠偏到同一对话）| /agy inspect（实时透视反重力真实状态与工具轨迹）| /agy status | /agy cwd [目录名/路径] | /agy stop（软急停+真状态核验）| /agy new [prompt]（明确新开对话）| /agy reset | /agy help'
+        'Commands: /agy <prompt>（运行中自动插话纠偏到同一对话）| /agy inspect（实时透视反重力真实状态与工具轨迹）| /agy status | /agy cwd [目录名/路径] | /agy sync（写入最新协议到 Muse 记忆）| /agy stop（软急停+真状态核验）| /agy new [prompt]（明确新开对话）| /agy reset | /agy help'
       );
     }
 
@@ -728,9 +774,9 @@ export class ReverseManager extends EventEmitter {
     const injectReply = params.injectReply !== undefined ? Boolean(params.injectReply) : source !== 'api' || this.wsHub.isConnected();
     const rawPrompt = String(params.prompt ?? '').trim();
 
-    // Check if REST caller sent a raw `/agy status|inspect|stop|reset|help|cwd|new` prompt
+    // Check if REST caller sent a raw `/agy status|inspect|stop|reset|help|cwd|new|sync` prompt
     const parsedSlash = parseSlashCommand(rawPrompt, config.reverse.slashPrefix || '/agy');
-    if (parsedSlash.matched && ['status', 'inspect', 'stop', 'reset', 'help', 'cwd', 'new'].includes(parsedSlash.command)) {
+    if (parsedSlash.matched && ['status', 'inspect', 'stop', 'reset', 'help', 'cwd', 'new', 'sync'].includes(parsedSlash.command)) {
       return this._executeControlCommand(parsedSlash.command, {
         injectReply,
         sideChatName: params.sideChatName,
@@ -1062,6 +1108,23 @@ export class ReverseManager extends EventEmitter {
           if (task.progressLog.length > 100) task.progressLog.shift();
           this._emitUpdate('task_progress', { taskId: task.taskId, progress: item });
 
+          // Immediate bypass push for user-blocking interactive prompts & approval alerts!
+          if (
+            injectReply &&
+            (evt?.type === 'waiting_question' ||
+              evt?.type === 'waiting_approval' ||
+              evt?.type === 'question_still_blocked') &&
+            summary
+          ) {
+            lastStatusPushAt = Date.now();
+            const urgentMsg =
+              evt.type === 'waiting_question'
+                ? `${summary}\n（请向主人展示上述选项与自定义回复入口；主人选好后用 {"action":"run","prompt":"..."} 发回本对话）`
+                : summary;
+            this.injectToMuse(formatStatusMessage(urgentMsg, task.taskId), { taskId: task.taskId }).catch(() => {});
+            return;
+          }
+
           const allowPeriodicPush =
             config.reverse.liveTelemetryPush !== false || config.reverse.silentStatusPush === false;
           const isMeaningfulToolProgress =
@@ -1178,6 +1241,7 @@ export class ReverseManager extends EventEmitter {
 
     if (status === 'completed' || result?.ok) {
       let fullReply = task.output;
+      const optionHint = detectRemoteOptionsHint(task.output);
       if (result?.audit && typeof result.audit === 'object') {
         const auditBlock = formatAuditBlockForMuse(result.audit, {
           conversationId: task.conversationId,
@@ -1185,8 +1249,12 @@ export class ReverseManager extends EventEmitter {
           durationMs: task.durationMs,
           cwd: task.cwd,
           otherRunningConversations: result.otherRunningConversations || [],
+          compact: config.reverse.compactAudit !== false,
         });
         fullReply = `${fullReply}\n\n${auditBlock}`;
+      }
+      if (optionHint) {
+        fullReply = `${fullReply}\n${optionHint}`;
       }
       const chunks = chunkReplyText(fullReply, config.reverse.maxReplyChunkChars, {
         taskId: task.taskId,

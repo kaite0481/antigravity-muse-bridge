@@ -148,18 +148,32 @@
   }
 
   function isCalibrated() {
-    return Boolean(localState.selectors.input && localState.selectors.messageList);
+    if (localState.selectors.input && localState.selectors.messageList) return true;
+    try {
+      const comp = D.findComposerElements(document, localState.selectors);
+      const msg = D.findMessageListAndItems(document, localState.selectors);
+      return Boolean(comp.input && (msg.list || msg.items.length > 0));
+    } catch {
+      return false;
+    }
   }
 
   function buildTabState() {
     const side = D.detectSideChatState(document, location, localState.config, localState.selectors);
     const busyState = D.detectBusyState(document, localState.selectors);
+    const boundName = String(localState.config.boundSideChat || 'AGY-Bridge').trim() || 'AGY-Bridge';
     return {
       connected: true,
       url: location.href,
       title: document.title,
       sideChatName: side.sideChatName,
       sideChatMatched: side.sideChatMatched,
+      hasBoundSideChatInSidebar: typeof D.hasSideChatInSidebar === 'function'
+        ? Boolean(D.hasSideChatInSidebar(document, boundName))
+        : false,
+      canCreateSideChat: typeof D.findNewSideChatButton === 'function'
+        ? Boolean(D.findNewSideChatButton(document))
+        : false,
       isMainChat: side.isMainChat,
       threadPath: side.threadPath || '',
       sideSource: side.source || 'none',
@@ -209,6 +223,8 @@
       title: tabState.title,
       sideChatName: tabState.sideChatName,
       sideChatMatched: tabState.sideChatMatched,
+      hasBoundSideChatInSidebar: tabState.hasBoundSideChatInSidebar,
+      canCreateSideChat: tabState.canCreateSideChat,
       calibrated: tabState.calibrated,
       busy: tabState.busy
     };
@@ -323,15 +339,242 @@
     };
   }
 
-  async function injectTextIntoMuse(text, explicitEchoHash) {
+  async function renameActiveSideChatRow(targetName) {
+    const cleanTarget = String(targetName || '').trim();
+    if (!cleanTarget || typeof D.findActiveSideChatRow !== 'function') {
+      return { ok: false, reason: 'unsupported' };
+    }
+    const row = D.findActiveSideChatRow(document);
+    if (!row) return { ok: false, reason: 'no_active_row' };
+
+    const curLabel = D.cleanSideChatName(row.textContent || '');
+    if (curLabel.toLowerCase() === cleanTarget.toLowerCase()) {
+      return { ok: true, renamed: false, alreadyNamed: true };
+    }
+
+    // Hover row first so hover-revealed menu button mounts/becomes interactive; ONLY query inside THIS row!
+    try {
+      row.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    } catch {
+      // ignore
+    }
+    await new Promise((r) => setTimeout(r, 120));
+
+    const menuBtn = row.querySelector?.(
+      'button[aria-haspopup="menu"], button[aria-label*="更多"], button[aria-label*="More"]'
+    );
+    if (!menuBtn) return { ok: false, reason: 'no_menu_button' };
+
+    const rect = typeof menuBtn.getBoundingClientRect === 'function' ? menuBtn.getBoundingClientRect() : { left: 0, top: 0 };
+    try {
+      menuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: rect.left + 4, clientY: rect.top + 4 }));
+    } catch {
+      // ignore environments without PointerEvent
+    }
+    try {
+      menuBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    } catch {
+      // ignore
+    }
+    if (typeof menuBtn.click === 'function') menuBtn.click();
+
+    let renameItem = null;
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise((r) => setTimeout(r, 150));
+      const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button'));
+      renameItem = items.find((m) => /^(?:重命名|编辑名称|rename)$/i.test((m.textContent || '').trim())) || null;
+      if (renameItem) break;
+    }
+    if (!renameItem) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return { ok: false, reason: 'no_rename_menuitem' };
+    }
+    renameItem.click();
+
+    let renameInput = null;
+    for (let i = 0; i < 12; i += 1) {
+      await new Promise((r) => setTimeout(r, 150));
+      const directNamed = Array.from(
+        document.querySelectorAll('input[aria-label="聊天名称"], input[aria-label*="Chat name"], input[aria-label*="Rename"]')
+      ).filter((el) => !el.closest?.('[data-agy-ui="1"]') && el.type !== 'file');
+      const rowInputs = Array.from(document.querySelectorAll('[data-testid="hatch-thread-row"] input')).filter(
+        (el) => !el.closest?.('[data-agy-ui="1"]') && el.type !== 'file'
+      );
+      const dialogInputs = Array.from(document.querySelectorAll('[role="dialog"] input, dialog input')).filter(
+        (el) => !el.closest?.('[data-agy-ui="1"]') && el.type !== 'file' && el.type !== 'search'
+      );
+      renameInput = directNamed[0] || rowInputs[0] || dialogInputs[0] || null;
+      if (renameInput) break;
+    }
+    if (!renameInput) {
+      return { ok: false, reason: 'no_rename_input' };
+    }
+
+    D.setInputValueReactSafe(renameInput, cleanTarget);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const container = renameInput.closest?.('[data-testid="hatch-thread-row"], [role="dialog"], dialog') || renameInput.parentElement;
+    const confirmBtn = container
+      ? Array.from(container.querySelectorAll('button')).find((b) => {
+          if (b.disabled) return false;
+          const lbl = `${b.getAttribute?.('aria-label') || ''} ${b.textContent || ''}`.trim();
+          return /(?:保存这个聊天的新名称|保存|确定|确认|完成|save|ok|confirm|done)/i.test(lbl) && !/取消|cancel/i.test(lbl);
+        })
+      : null;
+    if (confirmBtn) {
+      confirmBtn.click();
+    } else {
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      renameInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    }
+
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise((r) => setTimeout(r, 180));
+      if (D.findSideChatRow(document, cleanTarget)) {
+        return { ok: true, renamed: true };
+      }
+    }
+    return { ok: false, reason: 'rename_unconfirmed' };
+  }
+
+  async function handleEnsureSideChat(args = {}) {
+    const target = String(args.target || args.boundSideChat || localState.config.boundSideChat || 'AGY-Bridge').trim() || 'AGY-Bridge';
+    const cfgForTarget = { ...localState.config, boundSideChat: target };
+
+    const before = D.detectSideChatState(document, location, cfgForTarget, localState.selectors);
+    if (before.sideChatMatched && !before.isMainChat) {
+      return { ok: true, data: { ...buildTabState(), status: 'already_matched', created: false } };
+    }
+
+    if (typeof D.findSideChatRow === 'function' && D.findSideChatRow(document, target)) {
+      const sw = await handleSwitchSideChat({ target });
+      return {
+        ok: sw.ok,
+        data: { ...(sw.data || buildTabState()), status: 'switched_existing', created: false },
+        error: sw.error
+      };
+    }
+
+    const savedPaths = localState.config.boundThreadPaths && typeof localState.config.boundThreadPaths === 'object'
+      ? localState.config.boundThreadPaths
+      : {};
+    if (!args.forceCreate && savedPaths[target.toLowerCase()]) {
+      return { ok: false, error: `配置中已有「${target}」历史旁聊路径，请展开左侧边栏或手动切入，未重复创建。` };
+    }
+
+    const composeBtn = typeof D.findNewSideChatButton === 'function' ? D.findNewSideChatButton(document) : null;
+    if (!composeBtn) {
+      return { ok: false, error: '未在侧边栏找到「新旁聊 (+)」按钮，请先展开 Muse 左侧边栏。' };
+    }
+    composeBtn.click();
+
+    let readyComposer = null;
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 200));
+      const comp = D.findComposerElements(document, localState.selectors);
+      if (comp.input && /\/(?:thread|chat)\/new/i.test(location.pathname || '')) {
+        readyComposer = comp.input;
+        break;
+      }
+      if (comp.input && i >= 6) {
+        readyComposer = comp.input;
+        break;
+      }
+    }
+    if (!readyComposer) {
+      return { ok: false, error: '点击「新旁聊」后未检测到新旁聊输入框。' };
+    }
+
+    const firstMsg = String(args.bootstrapPrompt || '').trim() || `[AGY-STATUS] 初始化 ${target} 旁聊完成。`;
+    const injected = await injectTextIntoMuse(firstMsg, args.echoHash || null);
+    if (!injected.ok) {
+      return { ok: false, error: injected.error || '向新旁聊发送初始化消息失败。' };
+    }
+
+    let threadPath = '';
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setTimeout(r, 250));
+      const p = String(location.pathname || '').trim().replace(/\/+$/, '');
+      if (/^\/(?:thread|chat)\/(?!new$)[^/\s?#]+$/i.test(p)) {
+        threadPath = p;
+        break;
+      }
+    }
+
+    if (threadPath) {
+      localState.config.boundThreadPaths = {
+        ...savedPaths,
+        [target.toLowerCase()]: threadPath
+      };
+      safeRuntimeSendMessage({
+        type: 'content.bound_thread_learned',
+        payload: {
+          boundSideChat: target,
+          threadPath
+        }
+      });
+    }
+
+    // Wait until Muse finishes generating the bootstrap reply (and async auto-title!) before renaming
+    const replyDeadline = Date.now() + 20000;
+    let sawAssistantReply = false;
+    while (Date.now() < replyDeadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      const { items } = D.findMessageListAndItems(document, localState.selectors);
+      const hasAssistant = items.some((m) => m.role === 'assistant' && String(m.content || '').trim().length > 0);
+      const busy = D.detectBusyState(document, localState.selectors);
+      if (hasAssistant && !busy.busy && !busy.toolActivity) {
+        sawAssistantReply = true;
+        break;
+      }
+    }
+    // Wait briefly for the new active sidebar row to settle after title generation
+    for (let i = 0; i < 12; i += 1) {
+      if (typeof D.findActiveSideChatRow === 'function' && D.findActiveSideChatRow(document)) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    await new Promise((r) => setTimeout(r, sawAssistantReply ? 500 : 1200));
+
+    let renameRes = await renameActiveSideChatRow(target);
+    if (renameRes.ok) {
+      // Guard against late async auto-title overwriting our rename
+      await new Promise((r) => setTimeout(r, 1500));
+      if (!D.findSideChatRow(document, target)) {
+        renameRes = await renameActiveSideChatRow(target);
+      }
+    }
+
+    seedWatermarkForCurrentThread();
+    localState.awaitingInitialHydration = false;
+    const stateAfter = reportTabStateIfChanged(true);
+
+    return {
+      ok: true,
+      data: {
+        ...stateAfter,
+        status: 'created',
+        created: true,
+        renamed: Boolean(renameRes.ok),
+        renameReason: renameRes.reason || null,
+        threadPath,
+        sideChatName: target,
+        bootstrapped: Boolean(args.bootstrapPrompt),
+        assistantReplied: sawAssistantReply
+      }
+    };
+  }
+
+  async function injectTextIntoMuse(text, explicitEchoHash, options = {}) {
     const { input, sendButton } = D.findComposerElements(document, localState.selectors);
     if (!input) {
       return { ok: false, error: '未找到 Muse 消息输入框，请在插件弹窗点击「开始点选 DOM 校准」。' };
     }
 
     // Record ONLY bridge-injected outbound messages in EchoGuard BEFORE DOM injection!
-    // Manual user messages typed directly in Edge are NEVER added here.
-    const messageHash = echoGuard.recordOutbound(text, explicitEchoHash);
+    // Manual user messages typed directly in Edge or the inline custom option input are NEVER added here.
+    const recordEcho = options.recordEcho !== false;
+    const messageHash = recordEcho ? echoGuard.recordOutbound(text, explicitEchoHash) : null;
 
     const okSet = D.setInputValueReactSafe(input, text);
     if (!okSet) {
@@ -625,11 +868,17 @@
     if (C) {
       try {
         const uiCfg = localState.config.ui || {};
+        const sendCustomReply = async (customText) => {
+          const cleanText = String(customText || '').trim();
+          if (!cleanText) return { ok: false };
+          return injectTextIntoMuse(cleanText, null, { recordEcho: false });
+        };
         const cleanPass = C.applyCleanChatPass(document, items, {
           enabled: uiCfg.cleanChatMode !== false,
           hideResultMessages: uiCfg.hideResultMessages !== false,
           sideChatMatched: side.sideChatMatched,
-          isMainChat: side.isMainChat
+          isMainChat: side.isMainChat,
+          onSendCustomReply: sendCustomReply
         });
         C.mountOrUpdateUi(document, {
           activity: localState.bridgeActivity,
@@ -639,6 +888,7 @@
           showFloatingPill: uiCfg.showFloatingPill !== false,
           isMainChat: side.isMainChat,
           callbacks: {
+            onSendCustomReply: sendCustomReply,
             onToggleCleanMode(nextClean) {
               localState.config = {
                 ...localState.config,
@@ -654,6 +904,12 @@
               safeRuntimeSendMessage({
                 type: 'content.abort_bridge',
                 payload: { reason: 'Floating pill stop' }
+              });
+            },
+            onSyncProtocol() {
+              safeRuntimeSendMessage({
+                type: 'content.sync_protocol',
+                payload: { force: true, reason: 'Floating capsule sync' }
               });
             }
           }
@@ -1038,6 +1294,8 @@
           return handleAbortGeneration(args);
         case 'switch_side_chat':
           return await handleSwitchSideChat(args);
+        case 'ensure_side_chat':
+          return await handleEnsureSideChat(args);
         case 'start_picker':
           return startInteractivePicker();
         case 'update_selectors':

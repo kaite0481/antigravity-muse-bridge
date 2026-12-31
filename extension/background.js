@@ -648,6 +648,11 @@ async function handleRuntimeMessage(message, sender) {
     return { ok: true };
   }
 
+  if (message.type === 'content.sync_protocol') {
+    sendWsEnvelope('ext.sync_protocol', message.payload || {});
+    return { ok: true };
+  }
+
   if (message.type === 'content.update_ui_config') {
     const p = message.payload || {};
     state.config = mergeConfig(state.config, { ui: p });

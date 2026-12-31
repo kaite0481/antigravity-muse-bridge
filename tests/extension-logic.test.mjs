@@ -1065,7 +1065,7 @@ test('Zero-paste local-pair.json auto-pairing security boundaries & .gitignore i
   assert.match(bgSrc, /chrome\.runtime\.getURL\(\s*'local-pair\.json'\s*\)/);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '3.3.0');
+  assert.equal(manifest.version, '3.3.1');
   assert.equal(manifest.web_accessible_resources, undefined, 'local-pair.json must NEVER be exposed via web_accessible_resources');
   assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'activeTab']);
 });
@@ -1290,12 +1290,22 @@ test('v3.3.0 protocol-parser & clean-chat support inspect, cwd, new, and steer a
     cwd: '反重力',
     raw: '/agy cwd 反重力',
   });
-  assert.deepEqual(P.parseSlashCommand('/agy new'), {
+  assert.equal(P.parseSlashCommand('/agy new').controlAction, 'new');
+  assert.deepEqual(P.parseSlashCommand('/agy sync'), {
     kind: 'control',
-    controlAction: 'new',
-    newConversation: true,
-    raw: '/agy new',
+    controlAction: 'sync',
+    raw: '/agy sync',
   });
+
+  // Auto-create side chat DOM helpers (hatch-chat-compose & hatch-thread-row)
+  const sidebarDoc = makeEl('div', {}, [
+    makeEl('button', { attrs: { 'data-testid': 'hatch-chat-compose', 'aria-label': '新旁聊' }, rect: { left: 278, top: 102, width: 24, height: 24 } }),
+    makeEl('div', { attrs: { 'data-testid': 'hatch-thread-row', 'aria-current': 'page' }, rect: { left: 80, top: 140, width: 180, height: 36 } }, ['AGY-Bridge5m']),
+  ]);
+  assert.ok(D.findNewSideChatButton(sidebarDoc));
+  assert.equal(D.hasSideChatInSidebar(sidebarDoc, 'AGY-Bridge'), true);
+  assert.equal(D.hasSideChatInSidebar(sidebarDoc, 'NonExistent'), false);
+  assert.ok(D.findActiveSideChatRow(sidebarDoc));
 
   const blocks = P.extractAgyCmdBlocks(
     '```agy-cmd\n{"action":"inspect"}\n```\n' +
@@ -1330,6 +1340,203 @@ test('v3.3.0 protocol-parser & clean-chat support inspect, cwd, new, and steer a
   assert.equal(comp.sendButton?.attributes?.['aria-label'], '发送');
   assert.equal(comp.stopButton, null, 'Stop button inside aria-hidden=true wrapper must NOT be detected');
   assert.equal(D.detectBusyState(composerDoc, {}).busy, false);
+});
+
+test('v3.3.1 clean-chat mounts inline custom-input box on latest 5+ option card, replaces placeholder button, submits via callback, and clears on reply', async () => {
+  const cleanSrc = fs.readFileSync(path.join(EXT_DIR, 'clean-chat.js'), 'utf8');
+  const ctx = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout,
+    clearTimeout,
+    encodeURIComponent,
+    decodeURIComponent,
+  };
+  ctx.globalThis = ctx;
+  new Function('globalThis', 'window', cleanSrc)(ctx, ctx);
+  const C = ctx.MuseBridgeCleanChat;
+  assert.equal(typeof C.syncCustomOptionInput, 'function');
+  assert.equal(C.isCustomOptionButtonLabel('其他（自定义输入）'), true);
+  assert.equal(C.isCustomOptionButtonLabel('选 A. 红色方案'), false);
+
+  // Build minimal DOM mock with createElement / addEventListener / appendChild / removeChild
+  function makeInteractiveEl(tag, attrs = {}, children = []) {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      attributes: { ...attrs },
+      children: [],
+      childNodes: [],
+      parentNode: null,
+      parentElement: null,
+      style: {},
+      className: attrs.class || '',
+      value: '',
+      disabled: false,
+      _listeners: {},
+      getAttribute(name) {
+        return name in this.attributes ? String(this.attributes[name]) : null;
+      },
+      setAttribute(name, val) {
+        this.attributes[name] = String(val);
+      },
+      removeAttribute(name) {
+        delete this.attributes[name];
+      },
+      addEventListener(evt, fn) {
+        if (!this._listeners[evt]) this._listeners[evt] = [];
+        this._listeners[evt].push(fn);
+      },
+      dispatch(evt, payload = {}) {
+        for (const fn of this._listeners[evt] || []) fn(payload);
+      },
+      appendChild(child) {
+        child.parentNode = this;
+        child.parentElement = this;
+        this.children.push(child);
+        this.childNodes.push(child);
+        return child;
+      },
+      removeChild(child) {
+        this.children = this.children.filter((c) => c !== child);
+        this.childNodes = this.childNodes.filter((c) => c !== child);
+        child.parentNode = null;
+        child.parentElement = null;
+        return child;
+      },
+      get textContent() {
+        if (this._text !== undefined) return this._text;
+        return this.children.map((c) => c.textContent).join('');
+      },
+      set textContent(v) {
+        this._text = String(v);
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const matchOne = (node) => {
+          for (const part of sel.split(',').map((s) => s.trim())) {
+            if (part === 'button' && node.tagName === 'BUTTON') return true;
+            if (part === '[role="button"]' && node.getAttribute('role') === 'button') return true;
+            if (part === '[data-agy-custom-box="1"]' && node.getAttribute('data-agy-custom-box') === '1') return true;
+            if (part === '[data-agy-custom-replaced="1"]' && node.getAttribute('data-agy-custom-replaced') === '1') return true;
+            if (part === '[data-agy-hidden]' && node.getAttribute('data-agy-hidden') !== null) return true;
+            if (part === '[data-agy-hidden-cmd]' && node.getAttribute('data-agy-hidden-cmd') !== null) return true;
+            if (part === 'pre' && node.tagName === 'PRE') return true;
+            if (part === 'p' && node.tagName === 'P') return true;
+          }
+          return false;
+        };
+        const walk = (node) => {
+          for (const ch of node.children || []) {
+            if (matchOne(ch)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    for (const ch of children) {
+      if (typeof ch === 'string') el._text = ch;
+      else el.appendChild(ch);
+    }
+    return el;
+  }
+
+  const head = makeInteractiveEl('head');
+  const body = makeInteractiveEl('body');
+  const docEl = makeInteractiveEl('html', {}, [head, body]);
+  docEl.dataset = {};
+  const mockDoc = {
+    head,
+    body,
+    documentElement: docEl,
+    createElement(tag) {
+      return makeInteractiveEl(tag);
+    },
+    getElementById(id) {
+      const findId = (n) => {
+        if (n.id === id) return n;
+        for (const ch of n.children || []) {
+          const hit = findId(ch);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return findId(docEl);
+    },
+    querySelectorAll(sel) {
+      return docEl.querySelectorAll(sel);
+    },
+  };
+
+  const labels = ['A. 红色方案', 'B. 蓝色方案', 'C. 绿色方案', 'D. 紫色方案', 'E. 金色方案', '其他（自定义输入）'];
+  const buttons = labels.map((lbl) => makeInteractiveEl('button', {}, [lbl]));
+  const stack = makeInteractiveEl('div', { class: 'opt-stack' }, buttons);
+  const assistantBubble = makeInteractiveEl('div', { id: 'assistant-msg-6opts' }, [
+    makeInteractiveEl('p', {}, ['请选择 5 个方案之一或自定义：']),
+    stack,
+  ]);
+  body.appendChild(assistantBubble);
+
+  const sent = [];
+  const items = [
+    {
+      id: 'assistant-msg-6opts',
+      role: 'assistant',
+      content: '请选择 5 个方案之一或自定义：',
+      quickReplies: labels,
+      element: assistantBubble,
+    },
+  ];
+
+  // Must NOT mount in 主聊天
+  const mainRes = C.applyCleanChatPass(mockDoc, items, {
+    enabled: true,
+    sideChatMatched: false,
+    isMainChat: true,
+    onSendCustomReply: async (t) => {
+      sent.push(t);
+      return { ok: true };
+    },
+  });
+  assert.equal(mainRes.customOptionMounted, false);
+  assert.equal(mockDoc.querySelectorAll('[data-agy-custom-box="1"]').length, 0);
+
+  // Mounts cleanly in AGY-Bridge side chat, hides duplicate placeholder button, submits typed custom text on Enter
+  const sideRes = C.applyCleanChatPass(mockDoc, items, {
+    enabled: true,
+    sideChatMatched: true,
+    isMainChat: false,
+    onSendCustomReply: async (t) => {
+      sent.push(t);
+      return { ok: true };
+    },
+  });
+  assert.equal(sideRes.customOptionMounted, true);
+  assert.equal(buttons[5].getAttribute('data-agy-custom-replaced'), '1');
+  const boxes = mockDoc.querySelectorAll('[data-agy-custom-box="1"]');
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].getAttribute('data-agy-ui'), '1');
+  const inputEl = boxes[0].children[0];
+  inputEl.value = '我要极光青色渐变';
+  inputEl.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(sent, ['我要极光青色渐变']);
+
+  // Once user reply arrives after the option card, inline custom input removes itself cleanly
+  const userReply = makeInteractiveEl('div', { id: 'user-msg-1' }, ['我要极光青色渐变']);
+  body.appendChild(userReply);
+  const afterReply = C.applyCleanChatPass(
+    mockDoc,
+    [...items, { id: 'user-msg-1', role: 'user', content: '我要极光青色渐变', quickReplies: [], element: userReply }],
+    { enabled: true, sideChatMatched: true, isMainChat: false },
+  );
+  assert.equal(afterReply.customOptionMounted, false);
+  assert.equal(mockDoc.querySelectorAll('[data-agy-custom-box="1"]').length, 0);
+  assert.equal(buttons[5].getAttribute('data-agy-custom-replaced'), null);
 });
 
 

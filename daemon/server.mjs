@@ -4,7 +4,15 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createConfigStore, validateWorkspacePath } from '../shared/config.mjs';
-import { BRIDGE_VERSION, SSE_EVENTS } from '../shared/protocol.mjs';
+import {
+  BRIDGE_VERSION,
+  buildMuseMemoryBootstrapPrompt,
+  DAEMON_CMDS,
+  formatForwardPrompt,
+  generateId,
+  MUSE_PROTOCOL_VERSION,
+  SSE_EVENTS,
+} from '../shared/protocol.mjs';
 import { EchoRegistry } from './echo-registry.mjs';
 import { ForwardManager } from './forward-manager.mjs';
 import { BridgeLogger } from './logger.mjs';
@@ -496,6 +504,7 @@ export async function createBridgeServer({
   userMuseCooldownMs = 20000,
   enableMuseDesktopCdp = false,
   cdpPort,
+  autoProtocolSyncDelayMs = 0,
 } = {}) {
   const store = createConfigStore(homeDir);
   const config = store.getConfig();
@@ -514,6 +523,29 @@ export async function createBridgeServer({
 
   let forwardManager;
   let reverseManager;
+  let autoSyncTimer = null;
+
+  const protocolSyncState = {
+    syncedVersion: String(persistedState.syncedProtocolVersion || ''),
+    syncedAt: persistedState.syncedProtocolAt || null,
+    syncedSideChat: String(persistedState.syncedProtocolSideChat || ''),
+    inFlight: false,
+    lastError: null,
+    attemptedThisBoot: false,
+  };
+
+  function buildProtocolSyncPayload() {
+    return {
+      currentVersion: MUSE_PROTOCOL_VERSION,
+      syncedVersion: protocolSyncState.syncedVersion,
+      syncedAt: protocolSyncState.syncedAt,
+      syncedSideChat: protocolSyncState.syncedSideChat,
+      upToDate: protocolSyncState.syncedVersion === MUSE_PROTOCOL_VERSION,
+      inFlight: protocolSyncState.inFlight,
+      lastError: protocolSyncState.lastError,
+      autoSyncEnabled: store.getConfig().reverse?.autoSyncProtocolToMuse !== false,
+    };
+  }
 
   const persistAllState = () => {
     store.saveState({
@@ -524,6 +556,9 @@ export async function createBridgeServer({
       lastConversationBySideChat: reverseManager ? reverseManager.getConversationsMap() : persistedState.lastConversationBySideChat,
       recentForwardSessions: forwardManager ? forwardManager.getRecentSessions(50) : persistedState.recentForwardSessions,
       recentReverseTasks: reverseManager ? reverseManager.getRecentTasks(50) : persistedState.recentReverseTasks,
+      syncedProtocolVersion: protocolSyncState.syncedVersion,
+      syncedProtocolAt: protocolSyncState.syncedAt,
+      syncedProtocolSideChat: protocolSyncState.syncedSideChat,
     });
   };
 
@@ -656,6 +691,7 @@ export async function createBridgeServer({
             lastError: null,
           },
       activeMuseTransport: wsHub.getActiveTransport(),
+      protocolSync: buildProtocolSyncPayload(),
       desktopRelay: wsHub.getDesktopRelayState(),
       activeBackend: activeExecutor.getActiveBackend(),
       agyHealth: { ...cachedAgyHealth },
@@ -841,6 +877,243 @@ export async function createBridgeServer({
     };
   }
 
+  async function syncProtocolToMuse({ force = false, ensureSideChat = false, reason = 'manual' } = {}) {
+    if (protocolSyncState.inFlight) {
+      return {
+        ok: false,
+        status: 'in_flight',
+        message: 'Muse 记忆协议同步正在进行中，请稍候…',
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    }
+    if (!force && protocolSyncState.syncedVersion === MUSE_PROTOCOL_VERSION) {
+      return {
+        ok: true,
+        status: 'already_synced',
+        message: `Muse 记忆已同步至最新协议 v${MUSE_PROTOCOL_VERSION}`,
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    }
+    if (stateMachine.killSwitch) {
+      return {
+        ok: false,
+        status: 'kill_switch',
+        error: '急停开关已开启，无法向 Muse 同步协议。',
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    }
+    if (!wsHub.isConnected()) {
+      return {
+        ok: false,
+        status: 'disconnected',
+        error: '未检测到在线的 Muse 桌面端或 Edge 扩展连接。',
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    }
+    if (stateMachine.lockState !== 'IDLE') {
+      return {
+        ok: false,
+        status: 'busy',
+        error: `当前桥接正忙 (${stateMachine.lockState})，请等待当前任务结束后再同步。`,
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    }
+
+    const cfg = store.getConfig();
+    const boundName = cfg.boundSideChat || 'AGY-Bridge';
+    let ext = wsHub.getExtensionState();
+
+    protocolSyncState.inFlight = true;
+    protocolSyncState.lastError = null;
+    broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+    pushBridgeActivity();
+
+    try {
+      const prompt = buildMuseMemoryBootstrapPrompt({
+        boundSideChat: boundName,
+        allowedWorkspaces: cfg.reverse?.allowedWorkspaces || [],
+      });
+
+      // If not currently in bound side chat, optionally find/switch or auto-create `AGY-Bridge`!
+      if (!ext.sideChatMatched) {
+        if (!ensureSideChat) {
+          if (cfg.strictSideChat) {
+            return {
+              ok: false,
+              status: 'sidechat_unmatched',
+              error: `当前未处于绑定旁聊「${boundName}」，已拦截写入（严禁写入主聊天）。`,
+              protocolSync: buildProtocolSyncPayload(),
+            };
+          }
+        } else {
+          const formattedBootstrap = formatForwardPrompt({
+            taskId: generateId('fwd'),
+            round: 1,
+            maxRounds: 1,
+            prompt,
+            appendDoneSentinel: true,
+            doneSentinel: cfg.forward?.doneSentinel || '[AGY-DONE]',
+          });
+          const ensured = await wsHub.sendCommand(
+            DAEMON_CMDS.ENSURE_SIDE_CHAT,
+            {
+              target: boundName,
+              bootstrapPrompt: formattedBootstrap,
+              forceCreate: false,
+            },
+            40000
+          );
+          const ensuredData = ensured?.data && typeof ensured.data === 'object' ? ensured.data : ensured || {};
+          if (ensuredData.created && ensuredData.bootstrapped) {
+            protocolSyncState.syncedVersion = MUSE_PROTOCOL_VERSION;
+            protocolSyncState.syncedAt = new Date().toISOString();
+            protocolSyncState.syncedSideChat = boundName;
+            protocolSyncState.lastError = null;
+            persistAllState();
+            logger.info('control', `Auto-created side chat "${boundName}" and synced protocol v${MUSE_PROTOCOL_VERSION} to Muse memory`, {
+              reason,
+              renamed: Boolean(ensuredData.renamed),
+              threadPath: ensuredData.threadPath || '',
+            });
+            return {
+              ok: true,
+              status: 'created_and_synced',
+              created: true,
+              renamed: Boolean(ensuredData.renamed),
+              threadPath: ensuredData.threadPath || '',
+              version: MUSE_PROTOCOL_VERSION,
+              message: `已自动创建旁聊「${boundName}」并将 Antigravity Bridge v${MUSE_PROTOCOL_VERSION} 协议写入 Muse 永久记忆（未触碰人设）。`,
+              protocolSync: buildProtocolSyncPayload(),
+            };
+          }
+          // Existing side chat was switched into; refresh ext state before sending protocol
+          ext = wsHub.getExtensionState();
+        }
+      }
+
+      const sideChatName = ext.sideChatName || boundName;
+      logger.info('control', `Syncing Antigravity Bridge protocol v${MUSE_PROTOCOL_VERSION} to Muse memory`, {
+        reason,
+        force: Boolean(force),
+        sideChatName,
+      });
+
+      const res = await forwardManager.send({
+        prompt,
+        maxRounds: 1,
+        timeoutMs: 90000,
+        waitForReply: true,
+        appendDoneSentinel: true,
+      });
+      if (res?.sessionId) {
+        try {
+          forwardManager.closeSession(res.sessionId);
+        } catch {
+          // ignore already closed
+        }
+      }
+
+      const succeeded = Boolean(res && (res.status === 'completed' || res.reply?.ok));
+      if (!succeeded) {
+        const errMsg = res?.reply?.error || res?.error || 'Muse 未返回完成确认';
+        protocolSyncState.lastError = errMsg;
+        logger.warn('control', `Muse memory protocol sync did not complete: ${errMsg}`, { reason });
+        return {
+          ok: false,
+          status: 'failed',
+          error: errMsg,
+          reply: res?.reply || null,
+          protocolSync: buildProtocolSyncPayload(),
+        };
+      }
+
+      protocolSyncState.syncedVersion = MUSE_PROTOCOL_VERSION;
+      protocolSyncState.syncedAt = new Date().toISOString();
+      protocolSyncState.syncedSideChat = sideChatName;
+      protocolSyncState.lastError = null;
+      persistAllState();
+      logger.info('control', `Muse memory synced to protocol v${MUSE_PROTOCOL_VERSION}`, {
+        reason,
+        sideChatName,
+      });
+      return {
+        ok: true,
+        status: 'synced',
+        version: MUSE_PROTOCOL_VERSION,
+        reply: res.reply || null,
+        message: `已将 Antigravity Bridge v${MUSE_PROTOCOL_VERSION} 协议写入 Muse 永久记忆（未触碰人设）。`,
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    } catch (err) {
+      protocolSyncState.lastError = err.message;
+      logger.warn('control', `Muse memory protocol sync error: ${err.message}`, { reason });
+      return {
+        ok: false,
+        status: 'error',
+        error: err.message,
+        protocolSync: buildProtocolSyncPayload(),
+      };
+    } finally {
+      protocolSyncState.inFlight = false;
+      broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
+      pushBridgeActivity();
+    }
+  }
+
+  function scheduleAutoProtocolSync() {
+    if (!autoProtocolSyncDelayMs || autoProtocolSyncDelayMs <= 0) return;
+    if (protocolSyncState.attemptedThisBoot || protocolSyncState.inFlight) return;
+    if (protocolSyncState.syncedVersion === MUSE_PROTOCOL_VERSION) return;
+    const cfg = store.getConfig();
+    if (cfg.reverse?.autoSyncProtocolToMuse === false) return;
+    if (stateMachine.killSwitch || stateMachine.lockState !== 'IDLE') return;
+    const ext = wsHub.getExtensionState();
+    if (!ext.connected || ext.busy) return;
+
+    const boundKey = String(cfg.boundSideChat || 'AGY-Bridge').trim().toLowerCase();
+    const hasSavedBoundPath = Boolean(cfg.boundThreadPaths && cfg.boundThreadPaths[boundKey]);
+    const shouldAutoCreateBrandNew =
+      !ext.sideChatMatched &&
+      !ext.hasBoundSideChatInSidebar &&
+      Boolean(ext.canCreateSideChat) &&
+      !hasSavedBoundPath &&
+      !protocolSyncState.syncedVersion &&
+      cfg.reverse?.autoCreateSideChat !== false;
+
+    if (!ext.sideChatMatched && !shouldAutoCreateBrandNew) return;
+    if (autoSyncTimer) return;
+
+    autoSyncTimer = setTimeout(() => {
+      autoSyncTimer = null;
+      if (protocolSyncState.attemptedThisBoot || protocolSyncState.inFlight) return;
+      if (protocolSyncState.syncedVersion === MUSE_PROTOCOL_VERSION) return;
+      const curCfg = store.getConfig();
+      if (curCfg.reverse?.autoSyncProtocolToMuse === false) return;
+      const curExt = wsHub.getExtensionState();
+      if (!curExt.connected || curExt.busy) return;
+      if (stateMachine.killSwitch || stateMachine.lockState !== 'IDLE') return;
+
+      const curBoundKey = String(curCfg.boundSideChat || 'AGY-Bridge').trim().toLowerCase();
+      const curHasSaved = Boolean(curCfg.boundThreadPaths && curCfg.boundThreadPaths[curBoundKey]);
+      const needsAutoCreate =
+        !curExt.sideChatMatched &&
+        !curExt.hasBoundSideChatInSidebar &&
+        Boolean(curExt.canCreateSideChat) &&
+        !curHasSaved &&
+        !protocolSyncState.syncedVersion &&
+        curCfg.reverse?.autoCreateSideChat !== false;
+      if (!curExt.sideChatMatched && !needsAutoCreate) return;
+
+      protocolSyncState.attemptedThisBoot = true;
+      syncProtocolToMuse({
+        force: false,
+        ensureSideChat: needsAutoCreate,
+        reason: needsAutoCreate ? 'auto_create_first_run' : 'auto_bootstrap',
+      }).catch(() => {});
+    }, autoProtocolSyncDelayMs);
+    if (typeof autoSyncTimer.unref === 'function') autoSyncTimer.unref();
+  }
+
   forwardManager = new ForwardManager({
     store,
     stateMachine,
@@ -862,6 +1135,7 @@ export async function createBridgeServer({
     initialConversations: persistedState.lastConversationBySideChat || {},
     onControlAbort: performControlAbort,
     onControlReset: performControlReset,
+    onSyncProtocol: syncProtocolToMuse,
     onStopForward: (reason) => forwardManager.abortActive(reason),
     getStatusSummary: async () => {
       await ensureAgyHealthNonBlocking(false);
@@ -963,6 +1237,7 @@ export async function createBridgeServer({
       lockState: stateMachine.lockState,
       killSwitch: Boolean(stateMachine.killSwitch),
       activeBackend: activeExecutor && typeof activeExecutor.getActiveBackend === 'function' ? activeExecutor.getActiveBackend() : 'agy-cli',
+      protocolSync: buildProtocolSyncPayload(),
       activeTask,
       recentTasks,
       ts: new Date().toISOString(),
@@ -985,6 +1260,10 @@ export async function createBridgeServer({
   wsHub.on('status_change', () => {
     broadcastSse(SSE_EVENTS.STATUS, buildStatusPayload());
     if (wsHub.isConnected()) pushBridgeActivity();
+    scheduleAutoProtocolSync();
+  });
+  wsHub.on('sync_protocol', (info) => {
+    syncProtocolToMuse({ force: info?.force !== false, reason: info?.reason || 'capsule_button' }).catch(() => {});
   });
   wsHub.on('abort_bridge', (info) => {
     if (reverseManager && stateMachine.lockState === 'REVERSE_BUSY') {
@@ -1361,6 +1640,16 @@ export async function createBridgeServer({
           sendJson(res, 200, result);
           return;
         }
+        if (method === 'POST' && pathname === '/api/v1/control/sync-protocol') {
+          const body = await readJsonBody(req);
+          const result = await syncProtocolToMuse({
+            force: body.force !== false,
+            ensureSideChat: body.ensureSideChat !== false,
+            reason: body.reason || 'api_sync',
+          });
+          sendJson(res, result.ok ? 200 : 409, result);
+          return;
+        }
         if (method === 'POST' && pathname === '/api/v1/control/clear-context') {
           reverseManager.clearConversations();
           const closedForward = forwardManager.closeActiveSessions();
@@ -1478,6 +1767,10 @@ export async function createBridgeServer({
 
   async function stop() {
     clearInterval(sseKeepaliveTimer);
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
     for (const res of sseClients) {
       try {
         res.end();
@@ -1521,6 +1814,7 @@ export async function createBridgeServer({
     start,
     stop,
     refreshAgyHealth,
+    syncProtocolToMuse,
   };
 }
 
@@ -1531,7 +1825,11 @@ const isMainModule =
 
 if (isMainModule) {
   const portEnv = process.env.MUSE_BRIDGE_PORT ? Number(process.env.MUSE_BRIDGE_PORT) : undefined;
-  const instance = await createBridgeServer({ port: portEnv, enableMuseDesktopCdp: true });
+  const instance = await createBridgeServer({
+    port: portEnv,
+    enableMuseDesktopCdp: true,
+    autoProtocolSyncDelayMs: 5000,
+  });
   const info = await instance.start();
   console.log(`[antigravity-muse-bridge] Daemon running at ${info.url}`);
   console.log(`[antigravity-muse-bridge] Data dir: ${instance.store.paths.root}`);

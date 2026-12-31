@@ -345,8 +345,9 @@
                   </div>
                   <pre id="tpl-slash-cheatsheet" class="code-template">/agy &lt;你的任务描述&gt;                          # 在当前锁定对话执行（运行中发新消息会自动实时插话纠偏，不开新对话！）
 /agy cwd                                    # 查看当前工作目录及全部可选白名单目录
-/agy cwd 反重力                              # 切换当前对话的工作目录（支持文件夹短名或完整路径，不开新对话）
+/agy cwd 下载文件夹                          # 切换当前对话的工作目录（支持中文别名/短名或完整路径，不开新对话）
 /agy cwd="C:\Users\&lt;YourUser&gt;\Downloads" &lt;任务&gt;  # 指定目录并继续当前对话执行
+/agy sync                                   # 一键将最新协作协议写入/更新到 Muse 永久记忆（不改人设）
 /agy inspect                                # 实时透视反重力所有对话真实 RUN_STATE 与 transcript.jsonl 工具轨迹
 /agy status                                 # 查询守护进程、绑定对话、可选目录与桌面端真实运行态
 /agy stop                                   # 向正在运行的对话注入紧急停止插话并核验是否真的变为 RUN_STATE_IDLE
@@ -358,13 +359,21 @@
 
                 <div class="template-block">
                   <div class="template-header">
-                    <strong>2. 发给 Muse 的 `agy-cmd` 协议提示词（v3.3.0 智能单会话 + 真实监控）</strong>
-                    <button type="button" class="btn btn-sm btn-secondary copy-template-btn" data-target="tpl-silvia-prompt">
-                      📋 一键复制
-                    </button>
+                    <div>
+                      <strong>2. 发给 Muse 的 `agy-cmd` 协议提示词（v3.3.1 自动写入 Muse 永久记忆）</strong>
+                      <span id="protocol-sync-badge" class="pill" style="margin-left:8px;font-size:11px;">检查同步状态…</span>
+                    </div>
+                    <div class="btn-group">
+                      <button type="button" id="btn-sync-protocol" class="btn btn-sm btn-primary">
+                        🧠 一键写入/更新 Muse 记忆
+                      </button>
+                      <button type="button" class="btn btn-sm btn-secondary copy-template-btn" data-target="tpl-silvia-prompt">
+                        📋 一键复制
+                      </button>
+                    </div>
                   </div>
-                  <pre id="tpl-silvia-prompt" class="code-template">【系统协作协议：本机 Antigravity 远程代理（v3.3.0）】
-你现在连接着我 Windows 电脑上的 Antigravity Bridge（仅在当前 `AGY-Bridge` 旁聊生效）。
+                  <pre id="tpl-silvia-prompt" class="code-template">【系统协作协议：本机 Antigravity 远程代理（v3.3.1 · 请写入你的「记忆」）】
+请把以下精简规则保存到你「记忆」文件的独立小节「Antigravity Bridge 协议 v3.3.1」（替换旧版协议，严禁改动你的「人设」和其他个人记忆），仅在当前 `AGY-Bridge` 旁聊生效：
 当我在手机或电脑上用自然语言让你指挥本机 Antigravity 时，请输出标准 `agy-cmd` JSON 代码块：
 
 ```agy-cmd
@@ -378,7 +387,7 @@
 可用 `action` 值：
 - `"run"`：在当前锁定的同一个对话中执行；**若反重力正在运行中，桥接会自动把你的新消息实时插话注入该运行中的对话（Mid-run Steer），反重力会立即看到并调整，绝不开新对话！** 可选 `"cwd"`（支持文件夹短名如 `"反重力"`/`"Downloads"` 或完整路径）、`"model"`；仅当用户明确说“新开对话”时才传 `"newConversation": true`。
 - `"inspect"`：实时透视反重力桌面端所有 `[Muse]` 对话的**真实 `RUN_STATE`** 与 `transcript.jsonl` 底层真实工具调用/命令/退出码/改过的文件（不听反重力一面之词！）。
-- `"cwd"`：查看或切换当前工作目录（如 `{"action":"cwd","cwd":"反重力"}`，不新开对话）。
+- `"cwd"`：查看或切换当前工作目录（支持中文短名如 `"下载"`/`"下载文件夹"`/`"反重力"` 或完整路径，不新开对话）。若主人未明确指定目录，`run` 中请省略 `"cwd"` 以自动沿用当前已选目录，切勿硬编码写死旧目录。
 - `"stop"`：向运行中的反重力对话注入高优先级紧急停止插话，并轮询 `GetConversation` 核验真实状态（不清空原对话，也无需随后发 `reset`）。
 - `"new"`：仅当用户明确要求“另外开一个新对话”时才调用。
 - `"status"` / `"reset"`：查状态 / 解除急停锁（均保留当前绑定对话）。
@@ -386,8 +395,12 @@
 重要规则：
 1. **严禁为了补充限制/纠偏（如“不要删文件/只是检测”）而发 `stop` + `reset`！** 直接发 `{"action":"run","prompt":"..."}` 即可实时插话到同一个正在运行的对话里。
 2. **严禁谎报已停止！** 调用 `stop` 后必须以系统返回的 `[AGY-STATUS]` 实测 `RUN_STATE` 为准：只有明确提示 `RUN_STATE_IDLE` 才说已停；若提示 `仍在运行中`，必须如实告知用户并建议核查。
-3. **核对真实执行审计！** 每次 `[AGY-RESULT]` 末尾都附带 `[真实执行审计 · transcript.jsonl]`，汇报结果时请交叉核对实际执行过的命令与文件变动，若发现与文字不符或仍有后台对话在跑，立刻如实提醒我。
-4. 每次只输出一个封闭的 ```agy-cmd``` 代码块；若我的消息以 `/agy` 开头或系统回传 `[AGY-STATUS]` 实时进度同步，请勿重复输出 `agy-cmd`。</pre>
+3. **远程选项（必带自定义输入 + 支持 5+ 选项与多题向导）与审批提醒**：
+   - **单题多选项（哪怕有 5 个、8 个选项）**：当反重力给出编号方案选项或系统推来 `[AGY-STATUS] ❓` 时，请把**全部选项完整转成原生可点击按钮（绝不截断 5+ 选项）**，并且**末尾必须追加最后一个按钮 `其他（自定义输入）`**。若主人点了 `其他（自定义输入）`，**切勿把字面“其他（自定义输入）”发给反重力**，请立刻回复一句“请直接输入你的自定义内容，我帮你原样发给反重力~”，等主人输入后再发回同一会话；若主人直接打字自定义内容，直接发回同一会话。
+   - **多组独立问题（如一次 5 个问题框 Q1~Q5）**：先用简短文字总览共几题（并告知主人既可逐题点选，也可直接一次打字回复全部答案如 `1A 2B 3自定义:xxx 4A 5C`），同时立刻弹出**第 1/N 题**的原生选项卡片（末尾必带 `其他（自定义输入）`）。主人答完第 1 题后**不要提前发残缺的 `agy-cmd`**，记录答案并顺次弹出第 2/N、3/N……直到第 N/N 题全部答完后，再一次性汇总全部 Q1~QN 答案通过 `{"action":"run","prompt":"..."}` 发回同一个 Antigravity 会话！
+   - **权限审批提醒**：若系统推来 `🔔 审批/等待提醒`，请立即如实转告主人电脑端正在等权限审批，切勿伪造审批。
+4. **核对真实执行审计！** 每次 `[AGY-RESULT]` 末尾附带极简 1 行 `[审计 ...]`（有改文件/报错/后台异常时自动展开详单），汇报结果时请交叉核对。
+5. 每次只输出一个封闭的 ```agy-cmd``` 代码块；若我的消息以 `/agy` 开头或系统回传 `[AGY-STATUS]` 实时进度同步，请勿重复输出 `agy-cmd`。</pre>
                 </div>
               </div>
             </article>

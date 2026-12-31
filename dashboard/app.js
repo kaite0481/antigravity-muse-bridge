@@ -499,6 +499,28 @@ function applyStatus(status) {
   const killBtn = $('btn-kill-switch');
   killBtn.classList.toggle('active', killActive);
   killBtn.setAttribute('aria-pressed', String(killActive));
+
+  // Muse Memory protocol sync badge
+  const syncBadge = $('protocol-sync-badge');
+  const syncBtn = $('btn-sync-protocol');
+  const psync = status.protocolSync || null;
+  if (syncBadge && psync) {
+    syncBadge.classList.remove('ok', 'warn', 'bad', 'busy');
+    if (psync.inFlight) {
+      syncBadge.classList.add('busy');
+      syncBadge.textContent = `⏳ 正在写入 Muse 记忆 (v${psync.currentVersion})…`;
+    } else if (psync.upToDate) {
+      syncBadge.classList.add('ok');
+      syncBadge.textContent = `✅ 已写入 Muse 记忆 (v${psync.currentVersion})`;
+    } else {
+      syncBadge.classList.add('warn');
+      syncBadge.textContent = `⚠️ 待同步至 Muse 记忆 (v${psync.currentVersion})`;
+    }
+  }
+  if (syncBtn && psync) {
+    syncBtn.disabled = Boolean(psync.inFlight);
+    syncBtn.textContent = psync.inFlight ? '⏳ 正在写入记忆…' : '🧠 一键写入/更新 Muse 记忆';
+  }
   killBtn.textContent = killActive ? '🛑 紧急停止已激活 (点击解除)' : '🛑 紧急停止 (Kill Switch)';
   $('kill-switch-banner').classList.toggle('hidden', !killActive);
 
@@ -1381,6 +1403,29 @@ function bindEvents() {
       if (target) copyText(target.textContent, '提示词模板');
     });
   });
+  const syncProtocolBtn = $('btn-sync-protocol');
+  if (syncProtocolBtn) {
+    syncProtocolBtn.addEventListener('click', async () => {
+      syncProtocolBtn.disabled = true;
+      syncProtocolBtn.textContent = '⏳ 正在写入记忆…';
+      try {
+        const res = await apiFetch('/api/v1/control/sync-protocol', {
+          method: 'POST',
+          body: JSON.stringify({ force: true, reason: 'dashboard_button' }),
+        });
+        if (res?.ok) {
+          showToast(res.message || '已将最新协议写入 Muse 永久记忆', 'ok', 3500);
+        } else {
+          showToast(res?.error || res?.message || '同步协议失败', 'err', 4000);
+        }
+        await refreshStatus();
+      } catch (err) {
+        showToast(`写入 Muse 记忆失败: ${err.message}`, 'err', 4000);
+      } finally {
+        syncProtocolBtn.disabled = false;
+      }
+    });
+  }
 
   // DOM Calibration
   $('btn-inspect-dom').addEventListener('click', handleInspectDom);

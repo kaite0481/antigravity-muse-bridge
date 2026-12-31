@@ -2,6 +2,23 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.3.1] - 2026-12-31
+
+### Added
+- **Zero-Config Brand-New User Onboarding — Auto-Create `AGY-Bridge` & Auto-Write Muse Permanent `记忆` (`shared/protocol.mjs`, `shared/config.mjs`, `daemon/server.mjs`, `daemon/ws-hub.mjs`, `daemon/muse-desktop-cdp.mjs`, `extension/dom-engine.js`, `extension/content.js`, `extension/clean-chat.js`, `dashboard/*`)**:
+  - On first connect to Meta Muse Desktop/Web, if `AGY-Bridge` does not yet exist in the sidebar and no thread is bound, the bridge automatically clicks Muse's new side-chat compose button (`[data-testid="hatch-chat-compose"]`), sends a compact `~680`-char `v3.3.1` memory bootstrap directive (`buildMuseMemoryBootstrapPrompt()`), learns the new `/thread/<uuid>`, and renames the sidebar row to **`AGY-Bridge`** (`更多对话操作` → `重命名` → `input[aria-label="聊天名称"]` → `button[aria-label="保存这个聊天的新名称"]`) — strictly never duplicating an existing `AGY-Bridge` or disturbing `主聊天`.
+  - Instructs Muse to create/update **only** an independent section (`Antigravity Bridge 协议 v3.3.1`) inside Muse's persistent **「记忆」** while strictly leaving **「人设」** and all other personal memories untouched; persists `syncedProtocolVersion` / `syncedAt` / `syncedSideChat` and exposes manual re-sync via `/agy sync`, the 3D capsule drawer status bar, Dashboard (`🧠 一键写入/更新 Muse 记忆`), and `POST /api/v1/control/sync-protocol`.
+- **Remote Interactive Options, Custom Input, 5+ Options / Multi-Question Wizard & Safe Approval Alerts (`plugin/sidecars/desktop_relay/relay.mjs` v2.3.0, `transcript-reader.mjs`, `daemon/reverse-manager.mjs`, `extension/clean-chat.js`)**:
+  - Added `[远程交互协议]` in Desktop Relay so remote Antigravity turns render options as clean numbered text instead of blocking on unreachable Desktop `ask_question` popups, supporting 5+ options without truncation and step-by-step multi-question wizards (`问题 1/N` ~ `问题 N/N` + one-shot reply).
+  - Added real-time `transcript.jsonl` watching to immediately forward unresolved native `ask_question` prompts (`[AGY-STATUS] ❓`, up to 16 options + numbered `其他（自定义输入）`) and non-bypassing permission-wait notifications (`[AGY-STATUS] 🔔`, alert-only) even while `silentStatusPush: true`.
+  - Mounted an inline desktop custom-input bar (`其他（输入自定义回答，回车发送）` + `发送`) inside `extension/clean-chat.js` on the latest active option card (hiding duplicate placeholder buttons, auto-clearing on reply, and never mounting in `主聊天`), plus real-time 1-line `[Muse呈现提示: ...]` micro-hints (`detectRemoteOptionsHint()`) when options appear so remote interaction works even if Muse memory is disabled.
+- **Compact 1-Line Execution Audit & Chinese Workspace Folder Aliases (`daemon/reverse-manager.mjs`, `shared/config.mjs`, `transcript-reader.mjs`, `relay.mjs`)**:
+  - Enabled `reverse.compactAudit: true` by default: clean read-only runs append a single-line `[审计 <shortId> · IDLE · <secs> · <cwdBase> · <tools>工具/<cmds>命令/0改文件]`, automatically expanding to the full multi-line `[真实执行审计 · transcript.jsonl 底层核验]` whenever files are modified, a command fails, or other `[Muse]` conversations are running.
+  - Added Chinese folder aliases (`下载` / `下载文件夹` / `下载目录` → `Downloads`, `桌面` → `Desktop`, `文档` → `Documents`) in `resolveAllowedWorkspace()`, project-name tiebreaker/fallback in `resolveProjectIdForCwd()`, and `[强制指定工作目录: ...]` directive in Desktop Relay so switching folders from Muse is never stuck on the default workspace.
+- **Installer Automatic Antigravity Desktop Restart (`installer/MuseBridgeInstaller.cs`)**:
+  - Automatically detects running `Antigravity.exe` after install/upgrade and prompts GUI users to gracefully restart Antigravity Desktop once (`CloseMainWindow()` → clean exit → relaunch; also available in CLI via `--restart-antigravity`), preventing newly created `[Muse]` sidebar entries from becoming unclickable after hot-reinstalling the plugin while Desktop is open.
+- **Expanded Automated Verification**: Increased test suite to **59/59 passing tests** covering auto-onboarding, protocol memory sync, remote option cards, inline custom-input box, 5+ option / multi-question detection, compact audit auto-expand, Chinese folder aliases, and installer checks.
+
 ## [3.3.0] - 2026-12-31
 
 ### Added
@@ -71,7 +88,7 @@ All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
 ### Fixed
 - **Desktop Relay Hidden Sidecar Project Bug (`plugin/sidecars/desktop_relay/transcript-reader.mjs`, `relay.mjs`)**:
-  - Previously, when Muse passed a `cwd` without a matching Antigravity project JSON (for example `C:\Users\Administrator\Downloads`), `resolveProjectIdForCwd()` fell back to the sidecar's own `ANTIGRAVITY_PROJECT_ID` (`muse-bridge/desktop_relay`), creating conversations in the hidden sidecar project that could not be opened properly from the Desktop sidebar.
+  - Previously, when Muse passed a `cwd` without a matching Antigravity project JSON (for example `C:\Users\<User>\Downloads`), `resolveProjectIdForCwd()` fell back to the sidecar's own `ANTIGRAVITY_PROJECT_ID` (`muse-bridge/desktop_relay`), creating conversations in the hidden sidecar project that could not be opened properly from the Desktop sidebar.
   - `resolveProjectIdForCwd()` now strictly excludes projects marked with `"sidecar"` and `default-cli-project`, falls back to the bridge config's `reverse.defaultCwd` project match, then to the most recent real user workspace project (non-IDE install directory preferred), and otherwise omits `projectId`.
   - Added regression test coverage in `tests/agy-integration.test.mjs` (48/48 tests).
 

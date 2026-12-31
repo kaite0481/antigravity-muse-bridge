@@ -102,16 +102,20 @@ export function resolveProjectIdForCwd(cwd, projectsDir, fallbackId = null, opts
   const matchBestFolder = (targetCwd) => {
     if (!targetCwd) return null;
     const targetKey = normalizePathKey(targetCwd);
+    const targetBase = path.basename(path.resolve(String(targetCwd))).toLowerCase();
     let bestMatch = null;
     let bestLength = -1;
+    let bestNameMatch = false;
     for (const proj of userProjects) {
+      const projNameMatches = Boolean(targetBase && proj.name && proj.name.trim().toLowerCase() === targetBase);
       for (const folderPath of proj.folders) {
         const rootKey = normalizePathKey(folderPath);
         const boundary = rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep;
         if (targetKey === rootKey || targetKey.startsWith(boundary)) {
-          if (rootKey.length > bestLength) {
+          if (rootKey.length > bestLength || (rootKey.length === bestLength && projNameMatches && !bestNameMatch)) {
             bestLength = rootKey.length;
             bestMatch = proj.id;
+            bestNameMatch = projNameMatches;
           }
         }
       }
@@ -119,8 +123,19 @@ export function resolveProjectIdForCwd(cwd, projectsDir, fallbackId = null, opts
     return bestMatch;
   };
 
+  const matchByProjectName = (targetCwd) => {
+    if (!targetCwd) return null;
+    const targetBase = path.basename(path.resolve(String(targetCwd))).toLowerCase();
+    if (!targetBase) return null;
+    const exact = userProjects.find((p) => p.name && p.name.trim().toLowerCase() === targetBase);
+    return exact ? exact.id : null;
+  };
+
   const directMatch = matchBestFolder(cwd);
   if (directMatch) return directMatch;
+
+  const nameMatch = matchByProjectName(cwd);
+  if (nameMatch) return nameMatch;
 
   const fallbackCwd = opts && typeof opts.fallbackCwd === 'string' ? opts.fallbackCwd : '';
   const fallbackCwdMatch = matchBestFolder(fallbackCwd);
@@ -272,6 +287,52 @@ const READ_TOOL_NAMES = new Set([
 
 const NOISE_TOOL_NAMES = new Set(['update_focus', 'update_steps']);
 
+function parseAskQuestionPayload(args) {
+  const raw = unwrapArgValue(args?.questions);
+  let list = Array.isArray(raw) ? raw : null;
+  if (!list && typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = null;
+    }
+  }
+  if (!Array.isArray(list) || list.length === 0) return [];
+  return list
+    .filter((q) => q && typeof q === 'object')
+    .map((q) => ({
+      question: redactAuditText(q.question || '', 260),
+      options: Array.isArray(q.options)
+        ? q.options.map((opt) => redactAuditText(opt, 140)).filter(Boolean).slice(0, 16)
+        : [],
+      isMultiSelect: Boolean(q.is_multi_select || q.isMultiSelect),
+    }))
+    .filter((q) => q.question || q.options.length > 0);
+}
+
+export function formatPendingQuestionForMuse(pendingQuestion) {
+  if (!pendingQuestion || !Array.isArray(pendingQuestion.questions) || pendingQuestion.questions.length === 0) {
+    return '';
+  }
+  const total = pendingQuestion.questions.length;
+  const lines = [
+    total > 1
+      ? `❓ Antigravity 正在等待你的选择（共 ${total} 题，请逐题用选项卡片引导或一次回复全部答案，每题均支持自定义输入）：`
+      : '❓ Antigravity 正在等待你的选择（请展示全部选项并附带“其他（自定义输入）”）：',
+  ];
+  pendingQuestion.questions.forEach((q, idx) => {
+    const tag = q.isMultiSelect ? '（可多选）' : '（单选）';
+    const prefix = total > 1 ? `问题 ${idx + 1}/${total}：` : '';
+    lines.push(`${prefix}${q.question || '请选择：'}${tag}`);
+    q.options.forEach((opt, oi) => {
+      lines.push(`  ${oi + 1}. ${opt}`);
+    });
+    lines.push(`  ${q.options.length + 1}. 其他（自定义输入）`);
+  });
+  return lines.join('\n');
+}
+
 function summarizeToolCall(tc, stepIndex, createdAt) {
   const name = String(tc?.name || 'tool').trim();
   const args = tc && typeof tc.args === 'object' && tc.args ? tc.args : {};
@@ -388,6 +449,7 @@ export function parseTranscriptReply(
   let lastUserInput = '';
   let lastActivityAt = null;
   let lastThinkingPreview = '';
+  let lastAskQuestionCall = null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const entry = safeParseJsonLine(lines[i]);
@@ -432,6 +494,12 @@ export function parseTranscriptReply(
 
           for (const act of summarized) {
             pendingResultQueue.push(act);
+            if (act.name === 'ask_question') {
+              const rawTc = toolCalls.find((tc) => tc?.name === 'ask_question');
+              const parsedQs = parseAskQuestionPayload(rawTc?.args || {});
+              act.askQuestions = parsedQs;
+              lastAskQuestionCall = act;
+            }
             if (act.category !== 'meta') {
               allActions.push(act);
               if (act.category === 'read') filesReadCount += 1;
@@ -527,6 +595,29 @@ export function parseTranscriptReply(
         : lastProgressSummary || '',
   };
 
+  const pendingTools = pendingResultQueue
+    .filter((act) => act.category !== 'meta' && act.status === 'CALLED')
+    .map((act) => ({
+      stepIndex: act.stepIndex,
+      ts: act.ts,
+      name: act.name,
+      category: act.category,
+      target: act.target,
+      command: act.command,
+      ...(Array.isArray(act.askQuestions) && act.askQuestions.length > 0
+        ? { questions: act.askQuestions }
+        : {}),
+    }));
+
+  const pendingAsk =
+    lastAskQuestionCall && lastAskQuestionCall.status === 'CALLED' && Array.isArray(lastAskQuestionCall.askQuestions) && lastAskQuestionCall.askQuestions.length > 0
+      ? {
+          stepIndex: lastAskQuestionCall.stepIndex,
+          ts: lastAskQuestionCall.ts,
+          questions: lastAskQuestionCall.askQuestions,
+        }
+      : null;
+
   return {
     replyText: replyText.trim(),
     replyStepIndex,
@@ -535,6 +626,8 @@ export function parseTranscriptReply(
     lastStepIndex,
     lastProgressSummary,
     audit,
+    pendingQuestion: pendingAsk,
+    pendingTools,
   };
 }
 
@@ -635,6 +728,8 @@ export function readConversationTranscript(appDataDir, conversationId, opts = {}
       toolSteps: [],
       lastStepIndex: opts.afterStepIndex ?? -1,
       lastProgressSummary: '',
+      pendingQuestion: null,
+      pendingTools: [],
       audit: {
         totalToolCalls: 0,
         commandsRun: [],

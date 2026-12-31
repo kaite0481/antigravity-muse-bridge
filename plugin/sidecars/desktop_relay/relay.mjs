@@ -27,11 +27,12 @@ import path from 'node:path';
 import {
   buildAgentApiSendArgs,
   formatLiveTelemetrySummary,
+  formatPendingQuestionForMuse,
   readConversationTranscript,
   resolveProjectIdForCwd,
 } from './transcript-reader.mjs';
 
-const RELAY_VERSION = '2.2.0';
+const RELAY_VERSION = '2.3.0';
 const BRIDGE_WS_BASE = (
   process.env.MUSE_BRIDGE_WS_URL || 'ws://127.0.0.1:18790/ws/desktop-relay'
 ).replace(/\/+$/, '');
@@ -48,6 +49,7 @@ const AGENTAPI_EXE = process.env.ANTIGRAVITY_AGENTAPI_EXE || '';
 const DEFAULT_PROJECT_ID = process.env.ANTIGRAVITY_PROJECT_ID || '';
 
 const POLL_INTERVAL_MS = 1200;
+const APPROVAL_WAIT_ALERT_MS = 22000;
 const activeTasks = new Map(); // taskId -> taskState
 
 function log(level, ...parts) {
@@ -98,7 +100,7 @@ function makeTitle(prompt) {
   return `[Muse] ${snippet}`;
 }
 
-function buildEffectivePrompt(prompt, { cwd = '', mode = '', isSteer = false } = {}) {
+function buildEffectivePrompt(prompt, { cwd = '', mode = '', isSteer = false, remoteOptionsGuide = true } = {}) {
   const headerLines = [];
   if (isSteer) {
     headerLines.push('[用户/Muse 实时追问/纠偏指令 — 请立即在当前对话中按此最新要求调整执行，勿无视前文上下文]');
@@ -107,9 +109,20 @@ function buildEffectivePrompt(prompt, { cwd = '', mode = '', isSteer = false } =
     headerLines.push('[只读计划模式 — 请勿修改文件或执行破坏性命令]');
   }
   if (cwd) {
-    headerLines.push(`[工作目录: ${cwd}]`);
+    headerLines.push(
+      `[强制指定工作目录: ${cwd} — 本次任务必须在此目录下执行命令与读写文件，请勿默认停留在项目根目录或之前的目录]`,
+    );
+  }
+  if (remoteOptionsGuide && !isSteer) {
+    headerLines.push(
+      '[远程交互协议：主人当前通过手机端 Muse 远程操控，无法直接点击电脑桌面的 ask_question 弹窗。若需要主人做方案选择、确认或回答 1 个或多个问题（即使包含 5 个以上选项或同时 5 组独立问题），除非主人明确要求测试原生弹窗，否则请勿调用阻塞桌面的 ask_question 工具；请直接在回复中完整清晰地列出每个问题（多题时标明“问题 1/N”~“问题 N/N”）及全部选项（不要截断），明确附带“其他（自定义输入）”选项说明后立即结束本轮，等待主人选择由 Muse 发回。]',
+    );
   }
   return headerLines.length > 0 ? `${headerLines.join('\n')}\n${prompt}` : prompt;
+}
+
+function isWaitingRunState(runState) {
+  return /WAITING|INPUT|APPROVAL|PENDING/i.test(String(runState || ''));
 }
 
 async function callConversationService(method, payload) {
@@ -359,6 +372,11 @@ async function handleDesktopDispatch(ws, msg) {
     replyAfterStepIndex: -1,
     lastSteerAt: 0,
     sawRunningAfterSteer: false,
+    pendingQuestionStepIndex: null,
+    notifiedQuestionSteps: new Set(),
+    notifiedApprovalSteps: new Set(),
+    notifiedStillBlockedForSteerAt: 0,
+    pendingToolFirstSeenAt: new Map(),
     deadline: startedAt + timeoutMs,
     startedAt,
     steers: [],
@@ -565,7 +583,7 @@ async function handleDesktopDispatch(ws, msg) {
         return;
       }
 
-      if (runState === 'RUN_STATE_RUNNING') {
+      if (runState === 'RUN_STATE_RUNNING' || isWaitingRunState(runState)) {
         sawRunning = true;
         if (taskState.lastSteerAt > 0) {
           taskState.sawRunningAfterSteer = true;
@@ -576,6 +594,74 @@ async function handleDesktopDispatch(ws, msg) {
         afterStepIndex: taskState.replyAfterStepIndex,
         auditAfterStepIndex: taskState.baselineStepIndex,
       });
+
+      // Layer 2a: Instant detection & forwarding of pending native `ask_question` UI cards!
+      if (transcript.pendingQuestion) {
+        const qStep = transcript.pendingQuestion.stepIndex;
+        taskState.pendingQuestionStepIndex = qStep;
+        if (!taskState.notifiedQuestionSteps.has(qStep)) {
+          taskState.notifiedQuestionSteps.add(qStep);
+          const qText = formatPendingQuestionForMuse(transcript.pendingQuestion);
+          emitProgress('waiting_question', qText, conversationId, {
+            runState,
+            pendingQuestion: transcript.pendingQuestion,
+            requiresUserInput: true,
+          });
+        } else if (
+          taskState.lastSteerAt > 0 &&
+          taskState.notifiedStillBlockedForSteerAt < taskState.lastSteerAt &&
+          Date.now() - taskState.lastSteerAt >= 8000
+        ) {
+          // Honest feedback if agentapi steer could not dismiss a native Desktop ask_question card
+          taskState.notifiedStillBlockedForSteerAt = taskState.lastSteerAt;
+          emitProgress(
+            'question_still_blocked',
+            `⚠️ 已将你的选择发往 Antigravity 会话 (${conversationId.slice(0, 8)})，但桌面端原生 ask_question 弹窗仍处于等待点击状态（官方 agentapi 无法代点桌面弹窗）。请在电脑端点击“提交/跳过”，或发 /agy stop 后让反重力改用文字选项提问。`,
+            conversationId,
+            { runState, pendingQuestion: transcript.pendingQuestion, requiresDesktopClick: true },
+          );
+        }
+      } else {
+        taskState.pendingQuestionStepIndex = null;
+      }
+
+      // Layer 2b: Non-bypassing approval / stalled tool alert (never bypasses OS/sandbox security checks!)
+      const activePendingTools = Array.isArray(transcript.pendingTools)
+        ? transcript.pendingTools.filter((pt) => pt.name !== 'ask_question')
+        : [];
+      const currentPendingKeys = new Set();
+      for (const pt of activePendingTools) {
+        const key = `${pt.stepIndex}:${pt.name}`;
+        currentPendingKeys.add(key);
+        if (!taskState.pendingToolFirstSeenAt.has(key)) {
+          const parsedTs = pt.ts ? Date.parse(pt.ts) : NaN;
+          taskState.pendingToolFirstSeenAt.set(
+            key,
+            Number.isFinite(parsedTs) ? Math.min(Date.now(), parsedTs) : Date.now(),
+          );
+        }
+        const waitedMs = Date.now() - taskState.pendingToolFirstSeenAt.get(key);
+        const isExplicitWait = isWaitingRunState(runState);
+        if (
+          !taskState.notifiedApprovalSteps.has(key) &&
+          (isExplicitWait || waitedMs >= APPROVAL_WAIT_ALERT_MS)
+        ) {
+          taskState.notifiedApprovalSteps.add(key);
+          const secs = Math.max(1, Math.round(waitedMs / 1000));
+          const detail = pt.target ? `${pt.name}(${pt.target})` : pt.name;
+          emitProgress(
+            'waiting_approval',
+            `🔔 审批/等待提醒：Antigravity 会话 (${conversationId.slice(0, 8)}) 在工具 ${detail} 已停留 ${secs}s${isExplicitWait ? `（状态=${runState}）` : ''}，可能正在等待电脑端权限审批或耗时操作确认。安全边界不会自动绕过系统审批；若需放行请回电脑端确认，或发 /agy stop 取消。`,
+            conversationId,
+            { runState, pendingTool: pt, waitedMs, requiresApprovalCheck: true },
+          );
+        }
+      }
+      for (const oldKey of Array.from(taskState.pendingToolFirstSeenAt.keys())) {
+        if (!currentPendingKeys.has(oldKey)) {
+          taskState.pendingToolFirstSeenAt.delete(oldKey);
+        }
+      }
 
       if (transcript.audit.totalToolCalls > lastToolCount || transcript.toolSteps.length > lastToolCount) {
         lastToolCount = Math.max(transcript.audit.totalToolCalls, transcript.toolSteps.length);
@@ -597,6 +683,10 @@ async function handleDesktopDispatch(ws, msg) {
 
       if (runState === 'RUN_STATE_CANCELLING') {
         emitProgress('status', '桌面端会话正在取消...', conversationId, { runState });
+        continue;
+      }
+
+      if (isWaitingRunState(runState) || transcript.pendingQuestion) {
         continue;
       }
 

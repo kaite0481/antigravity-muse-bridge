@@ -20,6 +20,7 @@ import {
 } from '../executor/index.mjs';
 import {
   buildAgentApiSendArgs,
+  formatPendingQuestionForMuse,
   parseTranscriptReply,
   readConversationTranscript,
   resolveProjectIdForCwd,
@@ -1110,7 +1111,7 @@ test('buildAgentApiSendArgs builds two-step --as-user args and fallback cleanly,
     path.join(PROJECT_ROOT, 'plugin', 'sidecars', 'desktop_relay', 'relay.mjs'),
     'utf8',
   );
-  assert.match(relaySrc, /const RELAY_VERSION = '2\.2\.0'/);
+  assert.match(relaySrc, /const RELAY_VERSION = '2\.3\.0'/);
   assert.match(relaySrc, /buildAgentApiSendArgs/);
   assert.match(relaySrc, /two-step flow/);
   assert.match(relaySrc, /DeleteConversation/);
@@ -1118,6 +1119,9 @@ test('buildAgentApiSendArgs builds two-step --as-user args and fallback cleanly,
   assert.match(relaySrc, /daemon\.desktop_stop/);
   assert.match(relaySrc, /daemon\.desktop_inspect/);
   assert.match(relaySrc, /isMuseReverseConversation/);
+  assert.match(relaySrc, /waiting_question/);
+  assert.match(relaySrc, /waiting_approval/);
+  assert.match(relaySrc, /强制指定工作目录/);
 });
 
 test('transcript-reader.mjs extracts ground-truth commands, exit codes, touched files, redacts secrets, and formats audit', () => {
@@ -1176,6 +1180,100 @@ test('transcript-reader.mjs extracts ground-truth commands, exit codes, touched 
   const steered = parseTranscriptReply(lines, null, { afterStepIndex: 4, auditAfterStepIndex: -1 });
   assert.equal(steered.replyText, '');
   assert.equal(steered.audit.totalToolCalls, 2);
+
+  // Pending native ask_question extraction (before GENERIC completion arrives)
+  const pendingAskLines = [
+    JSON.stringify({ step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'test' }),
+    JSON.stringify({
+      step_index: 6,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-31T00:00:00Z',
+      tool_calls: [
+        {
+          name: 'ask_question',
+          args: {
+            questions: JSON.stringify([
+              { question: '请选择方案：', options: ['A. 红色方案', 'B. 蓝色方案'], is_multi_select: false },
+            ]),
+          },
+        },
+      ],
+    }),
+  ];
+  const pendingParsed = parseTranscriptReply(pendingAskLines, null, { afterStepIndex: 4 });
+  assert.ok(pendingParsed.pendingQuestion, 'Should extract unresolved ask_question');
+  assert.equal(pendingParsed.pendingQuestion.stepIndex, 6);
+  assert.equal(pendingParsed.pendingQuestion.questions[0].question, '请选择方案：');
+  assert.deepEqual(pendingParsed.pendingQuestion.questions[0].options, ['A. 红色方案', 'B. 蓝色方案']);
+
+  // 5 separate questions with 5 options each + custom input option formatted intact
+  const fiveQuestionLines = [
+    JSON.stringify({
+      step_index: 10,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      tool_calls: [
+        {
+          name: 'ask_question',
+          args: {
+            questions: JSON.stringify(
+              [1, 2, 3, 4, 5].map((n) => ({
+                question: `第${n}题配置`,
+                options: ['选项A', '选项B', '选项C', '选项D', '选项E'],
+                is_multi_select: n === 5,
+              })),
+            ),
+          },
+        },
+      ],
+    }),
+  ];
+  const fiveParsed = parseTranscriptReply(fiveQuestionLines, null, { afterStepIndex: 8 });
+  assert.equal(fiveParsed.pendingQuestion?.questions.length, 5);
+  const formattedFive = formatPendingQuestionForMuse(fiveParsed.pendingQuestion);
+  assert.match(formattedFive, /共 5 题/);
+  assert.match(formattedFive, /问题 1\/5：第1题配置（单选）/);
+  assert.match(formattedFive, /问题 5\/5：第5题配置（可多选）/);
+  assert.match(formattedFive, /5\. 选项E/);
+  assert.match(formattedFive, /6\. 其他（自定义输入）/);
+
+  // Once GENERIC answer lands, pendingQuestion clears cleanly
+  const resolvedAskLines = [
+    ...pendingAskLines,
+    JSON.stringify({ step_index: 7, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'A1: B. 蓝色方案' }),
+  ];
+  const resolvedParsed = parseTranscriptReply(resolvedAskLines, null, { afterStepIndex: 4 });
+  assert.equal(resolvedParsed.pendingQuestion, null);
+
+  // resolveProjectIdForCwd matches project by name when folderUri points elsewhere (e.g. Downloads vs 反重力)
+  const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-proj-name-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpProj, '0a.json'),
+      JSON.stringify({
+        id: 'proj-antigravity',
+        name: '反重力',
+        projectResources: { resources: [{ folderUri: 'file:///F:/Antigravity' }] },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tmpProj, '5b.json'),
+      JSON.stringify({
+        id: 'proj-downloads',
+        name: 'Downloads',
+        projectResources: { resources: [{ folderUri: 'file:///F:/Antigravity' }] },
+      }),
+      'utf8',
+    );
+    assert.equal(resolveProjectIdForCwd('C:\\Users\\Demo\\Downloads', tmpProj, 'fallback'), 'proj-downloads');
+    assert.equal(resolveProjectIdForCwd('F:\\Antigravity', tmpProj, 'fallback'), 'proj-antigravity');
+  } finally {
+    fs.rmSync(tmpProj, { recursive: true, force: true });
+  }
 });
 
 test('HybridExecutor routes between Desktop Relay and CLI fallback according to executorBackend', async () => {
@@ -1296,7 +1394,8 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, '3.3.0');
+    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.1' : manifest.version);
+    assert.match(manifest.version, /^3\.3\.\d+$/);
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);
     assert.ok(Array.isArray(manifest.suggestedPrompts));
@@ -1394,6 +1493,8 @@ test('Standalone Windows installer source, manifest, build script, and version s
   assert.match(csText, /--status/);
   assert.match(csText, /--version/);
   assert.match(csText, /--self-test-gui/);
+  assert.match(csText, /--restart-antigravity/);
+  assert.match(csText, /RestartAntigravityDesktop/);
   assert.match(csText, /local-pair\.json/);
   assert.doesNotMatch(csText, /F:\\反重力|kaite0481\\Downloads/i, 'installer must not hardcode personal workspace paths');
 

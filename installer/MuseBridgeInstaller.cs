@@ -22,14 +22,14 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("kaite0481")]
 [assembly: AssemblyProduct("Antigravity <-> Muse Bridge")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("3.3.0.0")]
-[assembly: AssemblyFileVersion("3.3.0.0")]
+[assembly: AssemblyVersion("3.3.1.0")]
+[assembly: AssemblyFileVersion("3.3.1.0")]
 
 namespace AntigravityMuseBridgeInstaller
 {
     internal static class InstallerInfo
     {
-        public const string Version = "3.3.0";
+        public const string Version = "3.3.1";
         public const string RepoUrl = "https://github.com/kaite0481/antigravity-muse-bridge";
         public const string PayloadResourceName = "MuseBridgePayload.zip";
         public const string LogoResourceName = "MuseBridgeLogo.png";
@@ -53,6 +53,7 @@ namespace AntigravityMuseBridgeInstaller
         public bool Quiet = false;
         public bool EnableDesktopCdp = false;
         public bool DisableDesktopCdp = false;
+        public bool RestartAntigravity = false;
         public int CdpPort = InstallerInfo.DefaultCdpPort;
         public string LogFile = null;
         public string ParseError = null;
@@ -383,6 +384,137 @@ namespace AntigravityMuseBridgeInstaller
                 }
             }
             RestartMuseDesktop(log);
+        }
+
+        public static string DetectAntigravityDesktopPath()
+        {
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher(
+                    "SELECT ExecutablePath FROM Win32_Process WHERE Name = 'Antigravity.exe'"))
+                {
+                    foreach (ManagementObject obj in searcher.Get())
+                    {
+                        try
+                        {
+                            string exe = obj["ExecutablePath"] as string;
+                            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                            {
+                                return exe;
+                            }
+                        }
+                        finally
+                        {
+                            obj.Dispose();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string[] candidates = new string[]
+            {
+                Path.Combine(localAppData, @"Programs\antigravity\Antigravity.exe"),
+                Path.Combine(localAppData, @"Programs\Antigravity\Antigravity.exe"),
+                Path.Combine(programFiles, @"Antigravity\Antigravity.exe")
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i])) return candidates[i];
+            }
+            return null;
+        }
+
+        public static bool IsAntigravityDesktopRunning()
+        {
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("Antigravity");
+                bool any = procs.Length > 0;
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    try { procs[i].Dispose(); } catch { }
+                }
+                return any;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool RestartAntigravityDesktop(Logger log)
+        {
+            string exePath = DetectAntigravityDesktopPath();
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+            {
+                if (log != null) log.Log("[WARN] Antigravity.exe path not found; skipped automatic restart.");
+                return false;
+            }
+
+            if (log != null) log.Log("[INFO] Gracefully closing running Antigravity Desktop instances...");
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("Antigravity");
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    try
+                    {
+                        if (procs[i].MainWindowHandle != IntPtr.Zero)
+                        {
+                            procs[i].CloseMainWindow();
+                        }
+                    }
+                    catch { }
+                    finally { procs[i].Dispose(); }
+                }
+            }
+            catch { }
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(6);
+            while (DateTime.UtcNow < deadline && IsAntigravityDesktopRunning())
+            {
+                Thread.Sleep(250);
+            }
+
+            if (IsAntigravityDesktopRunning())
+            {
+                try
+                {
+                    Process[] left = Process.GetProcessesByName("Antigravity");
+                    for (int i = 0; i < left.Length; i++)
+                    {
+                        try { left[i].Kill(); left[i].WaitForExit(2000); } catch { }
+                        finally { left[i].Dispose(); }
+                    }
+                }
+                catch { }
+                Thread.Sleep(900);
+            }
+            else
+            {
+                Thread.Sleep(600);
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(exePath)
+                {
+                    UseShellExecute = true,
+                    WorkingDirectory = Path.GetDirectoryName(exePath)
+                });
+                if (log != null) log.Log("[OK] Relaunched Antigravity Desktop: " + exePath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log.Log("[WARN] Failed to relaunch Antigravity Desktop: " + ex.Message);
+                return false;
+            }
         }
 
         private static void RestartMuseDesktop(Logger log)
@@ -1582,6 +1714,16 @@ namespace AntigravityMuseBridgeInstaller
                 log.Log(string.Format("[OK] Muse Desktop CDP already online on 127.0.0.1:{0}; skipped forcing Edge tabs.", opts.CdpPort));
             }
 
+            if (opts.RestartAntigravity)
+            {
+                if (onProgress != null) onProgress(98, "正在自动重启 Antigravity 桌面端...");
+                RestartAntigravityDesktop(log);
+            }
+            else if (IsAntigravityDesktopRunning())
+            {
+                log.Log("[TIP] Antigravity Desktop is running; restart Antigravity Desktop once (or pass --restart-antigravity) so sidebar plugin bindings refresh cleanly.");
+            }
+
             if (onProgress != null) onProgress(100, "安装完成！");
             log.Log("[DONE] Installation completed successfully. Extension path: " + extDir);
         }
@@ -2183,9 +2325,43 @@ namespace AntigravityMuseBridgeInstaller
                         {
                             SetBusy(false);
                             RefreshStatusAsync();
-                            MessageBox.Show(this,
-                                "安装已完成！\n\nextension 扩展目录路径已自动复制到剪贴板。\n在 Edge 打开 edge://extensions 开启开发人员模式 → 加载解压缩的扩展 → Ctrl+V 粘贴回车，即可自动亮起绿色 ON 角标。",
-                                "安装成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            bool agyRunning = InstallerCore.IsAntigravityDesktopRunning();
+                            if (agyRunning)
+                            {
+                                DialogResult restartDr = MessageBox.Show(this,
+                                    "安装已完成！\n\n" +
+                                    "• 打开 Muse 桌面端后，桥接会自动创建并重命名「AGY-Bridge」旁聊，并将 v" + InstallerInfo.Version + " 协议写入 Muse 永久记忆（不改人设）。\n" +
+                                    "• 检测到 Antigravity 桌面端当前正在运行：为确保新插件与侧边栏会话完整生效，是否立即为你自动重启 Antigravity 桌面端？（建议选择「是」）",
+                                    "安装成功 — 建议重启 Antigravity",
+                                    MessageBoxButtons.YesNo,
+                                    MessageBoxIcon.Question);
+                                if (restartDr == DialogResult.Yes)
+                                {
+                                    SetBusy(true);
+                                    UpdateProgress(98, "正在重启 Antigravity 桌面端...");
+                                    ThreadPool.QueueUserWorkItem(delegate
+                                    {
+                                        bool ok = InstallerCore.RestartAntigravityDesktop(_logger);
+                                        if (!IsDisposed && IsHandleCreated)
+                                        {
+                                            BeginInvoke((Action)delegate
+                                            {
+                                                SetBusy(false);
+                                                UpdateProgress(100, ok ? "已完成并已重启 Antigravity 桌面端！" : "安装完成（请手动重启 Antigravity）");
+                                                RefreshStatusAsync();
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                            else
+                            {
+                                MessageBox.Show(this,
+                                    "安装已完成！\n\n" +
+                                    "• 打开 Muse 桌面端后，桥接会自动创建并重命名「AGY-Bridge」旁聊，并将 v" + InstallerInfo.Version + " 协议写入 Muse 永久记忆（不改人设）。\n" +
+                                    "• 如使用 Edge 网页版，extension 扩展目录路径已复制到剪贴板，可在 edge://extensions 中加载。",
+                                    "安装成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
                         });
                     }
                 }
@@ -2338,6 +2514,7 @@ namespace AntigravityMuseBridgeInstaller
                 else if (string.Equals(a, "--quiet", StringComparison.OrdinalIgnoreCase)) opts.Quiet = true;
                 else if (string.Equals(a, "--enable-desktop-cdp", StringComparison.OrdinalIgnoreCase)) opts.EnableDesktopCdp = true;
                 else if (string.Equals(a, "--disable-desktop-cdp", StringComparison.OrdinalIgnoreCase)) opts.DisableDesktopCdp = true;
+                else if (string.Equals(a, "--restart-antigravity", StringComparison.OrdinalIgnoreCase)) opts.RestartAntigravity = true;
                 else if (string.Equals(a, "--apply-desktop-cdp-policy", StringComparison.OrdinalIgnoreCase)) opts.Mode = "apply-desktop-cdp-policy";
                 else if (string.Equals(a, "--remove-desktop-cdp-policy", StringComparison.OrdinalIgnoreCase)) opts.Mode = "remove-desktop-cdp-policy";
                 else if (a.StartsWith("--cdp-port=", StringComparison.OrdinalIgnoreCase))

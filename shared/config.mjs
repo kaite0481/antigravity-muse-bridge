@@ -35,6 +35,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     statusUpdateIntervalMs: 30000,
     silentStatusPush: true,
     liveTelemetryPush: true,
+    compactAudit: true,
+    autoSyncProtocolToMuse: true,
+    autoCreateSideChat: true,
     maxReplyChunkChars: 3200,
     agyPath: path.join(os.homedir(), '.gemini', 'bin', 'agy.exe'),
     executorBackend: 'auto',
@@ -76,6 +79,9 @@ export const DEFAULT_STATE = Object.freeze({
   lastConversationBySideChat: {},
   recentForwardSessions: [],
   recentReverseTasks: [],
+  syncedProtocolVersion: '',
+  syncedProtocolAt: null,
+  syncedProtocolSideChat: '',
   updatedAt: null,
 });
 
@@ -238,6 +244,9 @@ export function normalizeConfig(raw) {
   merged.reverse.statusUpdateIntervalMs = Math.max(500, Number(merged.reverse.statusUpdateIntervalMs) || DEFAULT_CONFIG.reverse.statusUpdateIntervalMs);
   merged.reverse.silentStatusPush = merged.reverse.silentStatusPush !== false;
   merged.reverse.liveTelemetryPush = merged.reverse.liveTelemetryPush !== false;
+  merged.reverse.compactAudit = merged.reverse.compactAudit !== false;
+  merged.reverse.autoSyncProtocolToMuse = merged.reverse.autoSyncProtocolToMuse !== false;
+  merged.reverse.autoCreateSideChat = merged.reverse.autoCreateSideChat !== false;
   merged.reverse.maxReplyChunkChars = Math.max(200, Number(merged.reverse.maxReplyChunkChars) || DEFAULT_CONFIG.reverse.maxReplyChunkChars);
   merged.reverse.executorBackend = ['auto', 'desktop', 'agy-cli'].includes(merged.reverse.executorBackend)
     ? merged.reverse.executorBackend
@@ -323,6 +332,9 @@ export function saveState(homeDir, state) {
     recentReverseTasks: Array.isArray(state.recentReverseTasks)
       ? state.recentReverseTasks.slice(0, 50)
       : [],
+    syncedProtocolVersion: String(state.syncedProtocolVersion || ''),
+    syncedProtocolAt: state.syncedProtocolAt || null,
+    syncedProtocolSideChat: String(state.syncedProtocolSideChat || ''),
     updatedAt: new Date().toISOString(),
   };
   writeFileSafe(paths.stateFile, `${JSON.stringify(payload, null, 2)}\n`);
@@ -385,21 +397,56 @@ export function resolveAllowedWorkspace(targetInput, allowedWorkspaces = []) {
     return { ...direct, matchedByAlias: false };
   }
 
-  // Allow matching short folder basename (without path separators or drive letters)
+  // Allow matching short folder basename or common Chinese/English aliases (without path traversal)
   const roots = Array.isArray(allowedWorkspaces)
     ? allowedWorkspaces.map((r) => String(r ?? '').trim()).filter(Boolean)
     : [];
   const isSimpleAlias = !raw.includes('..') && !raw.includes('/') && !raw.includes('\\') && !raw.includes(':');
   if (isSimpleAlias && roots.length > 0) {
-    const targetLower = raw.toLowerCase();
+    const cleanedAlias = raw
+      .replace(/(?:文件夹|目录|路径|folder|directory|dir)$/i, '')
+      .trim()
+      .toLowerCase();
+    const CJK_WORKSPACE_ALIASES = {
+      下载: ['downloads', 'download'],
+      download: ['downloads', 'download'],
+      downloads: ['downloads', 'download'],
+      桌面: ['desktop'],
+      desktop: ['desktop'],
+      文档: ['documents', 'my documents'],
+      我的文档: ['documents', 'my documents'],
+      documents: ['documents'],
+      图片: ['pictures'],
+      视频: ['videos'],
+    };
+    const candidateNames = new Set([raw.toLowerCase(), cleanedAlias].filter(Boolean));
+    for (const mapped of CJK_WORKSPACE_ALIASES[cleanedAlias] || CJK_WORKSPACE_ALIASES[raw.toLowerCase()] || []) {
+      candidateNames.add(mapped);
+    }
+
     for (const root of roots) {
       const resolvedRoot = path.resolve(root);
       const base = path.basename(resolvedRoot).toLowerCase();
-      if (base && base === targetLower) {
+      if (base && candidateNames.has(base)) {
         return {
           ok: true,
           resolvedPath: resolvedRoot,
           matchedRoot: resolvedRoot,
+          matchedByAlias: true,
+        };
+      }
+    }
+
+    // Unique substring match on cleaned alias (e.g. "muse" matching "muse插件")
+    if (cleanedAlias.length >= 2) {
+      const partialMatches = roots
+        .map((r) => path.resolve(r))
+        .filter((rp) => path.basename(rp).toLowerCase().includes(cleanedAlias));
+      if (partialMatches.length === 1) {
+        return {
+          ok: true,
+          resolvedPath: partialMatches[0],
+          matchedRoot: partialMatches[0],
           matchedByAlias: true,
         };
       }
