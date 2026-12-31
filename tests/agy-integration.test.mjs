@@ -1444,7 +1444,7 @@ test('Antigravity plugin source (and installed copy if present) are valid v2.1',
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'muse-bridge');
     assert.equal(manifest.displayName, 'Muse Bridge');
-    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.3' : manifest.version);
+    assert.equal(manifest.version, dir === PLUGIN_SRC_DIR ? '3.3.4' : manifest.version);
     assert.match(manifest.version, /^3\.3\.\d+$/);
     assert.equal(manifest.logo, 'assets/logo.svg');
     assert.ok(manifest.description);

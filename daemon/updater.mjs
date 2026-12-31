@@ -246,40 +246,56 @@ async function defaultDownloadFile(url, destPath, { userAgent, timeoutMs = 12000
   }
 }
 
+function escapeVbsString(value) {
+  return String(value || '').replace(/"/g, '""');
+}
+
 function defaultLaunchInstaller({ installerPath, installDir, logFile, restartAntigravity }) {
   if (process.platform !== 'win32') {
     throw new Error('In-place .exe upgrade is only supported on Windows.');
   }
   const workDir = path.dirname(installerPath);
-  const runnerScript = path.join(workDir, 'run-upgrade.ps1');
-  const psLines = [
-    '$ErrorActionPreference = "Stop"',
-    'Start-Sleep -Milliseconds 1200',
-    '$argsList = @("--install", "--install-dir", $env:AGY_UPG_DIR, "--no-browser", "--quiet", "--log-file", $env:AGY_UPG_LOG)',
-    'if ($env:AGY_UPG_RESTART -eq "1") { $argsList += "--restart-antigravity" }',
-    '$p = Start-Process -FilePath $env:AGY_UPG_EXE -ArgumentList $argsList -Wait -PassThru -WindowStyle Hidden',
-    'Start-Sleep -Milliseconds 800',
-    'try { Remove-Item -LiteralPath $env:AGY_UPG_EXE -Force -ErrorAction SilentlyContinue } catch {}',
-    'exit $p.ExitCode',
-  ];
-  fs.writeFileSync(runnerScript, psLines.join('\r\n') + '\r\n', 'utf8');
+  const runnerScript = path.join(workDir, 'run-upgrade.vbs');
+  const q = (s) => `"""" & "${escapeVbsString(s)}" & """"`;
+  const cmdExpr = [
+    q(installerPath),
+    '" --install --install-dir "',
+    q(installDir),
+    '" --no-browser --quiet --log-file "',
+    q(logFile),
+    restartAntigravity ? '" --restart-antigravity"' : '""',
+  ].join(' & ');
 
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', runnerScript],
-    {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: {
-        ...process.env,
-        AGY_UPG_EXE: installerPath,
-        AGY_UPG_DIR: installDir,
-        AGY_UPG_LOG: logFile,
-        AGY_UPG_RESTART: restartAntigravity ? '1' : '0',
-      },
-    }
+  const vbsLines = [
+    'Option Explicit',
+    'WScript.Sleep 1200',
+    'Dim sh, fso, cmd, rc',
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    `cmd = ${cmdExpr}`,
+    'rc = sh.Run(cmd, 0, True)',
+    'WScript.Sleep 800',
+    'On Error Resume Next',
+    `If fso.FileExists("${escapeVbsString(installerPath)}") Then fso.DeleteFile "${escapeVbsString(installerPath)}", True`,
+    'WScript.Quit rc',
+  ];
+  // UTF-16 LE with BOM so wscript.exe natively handles any Unicode / Chinese path
+  const vbsBuf = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(vbsLines.join('\r\n') + '\r\n', 'utf16le'),
+  ]);
+  fs.writeFileSync(runnerScript, vbsBuf);
+
+  const wscriptExe = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'wscript.exe'
   );
+  const child = spawn(wscriptExe, ['//B', '//Nologo', runnerScript], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   child.unref();
   return { pid: child.pid || null, runnerScript, logFile };
 }

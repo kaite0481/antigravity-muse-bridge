@@ -2172,6 +2172,10 @@ describe('Bridge Daemon: Muse Memory Protocol Auto-Sync & Real-Time Option Micro
         rawText: '/agy sync',
       });
       await waitForCondition(() => sentForwardTasks.length === 2, 3000);
+      await waitForCondition(async () => {
+        const st = await httpReq(daemon.url, 'GET', '/api/v1/status', { headers: authHeaders });
+        return st.json?.lockState === 'IDLE' && st.json?.protocolSync?.inFlight === false;
+      }, 3000);
 
       // Reverse task WITH choices gets 1-line [Muse呈现提示], plain task does NOT
       injectedMsgs.length = 0;

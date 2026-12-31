@@ -2,6 +2,14 @@
 
 All notable changes to **Antigravity ↔ Muse Bridge** are documented here.
 
+## [3.3.4] - 2026-12-31
+
+### Fixed
+- **Detached Windows In-Place Self-Upgrade Launcher (`daemon/updater.mjs`)**:
+  - Replaced detached `powershell.exe` upgrade spawning (which could stall on Windows when launched with `detached: true` + hidden console handles from a headless daemon) with a pure-GUI `wscript.exe` UTF-16 LE BOM (`run-upgrade.vbs`) launcher that supports arbitrary Unicode/Chinese paths, executes the SHA-256-verified `.exe` silently outside the daemon process tree, and cleans up the temporary installer afterward.
+- **Deterministic CI Sync-Lock Test (`tests/daemon.test.mjs`)**:
+  - Fixed a 20ms lock-release race in the `v3.3.1` `/agy sync` test that could intermittently return `409` on slower GitHub Actions runners.
+
 ## [3.3.3] - 2026-12-31
 
 ### Changed
